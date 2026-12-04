@@ -81,6 +81,20 @@ SCHED_FEAT(RT_RUNTIME_SHARE, false)
 SCHED_FEAT(LB_MIN, false)
 SCHED_FEAT(ATTACH_AGE_LOAD, true)
 
+/*
+ * Cambyses (backport 5.4): rotasi blok scan sebagai satu operasi list,
+ * bukan satu list_move() per task yang ditolak.
+ */
+SCHED_FEAT(LB_ROTATE_BLOCK, true)
+
+/*
+ * Cambyses (backport 5.4): bandingkan cost kandidat langsung dengan sisa
+ * imbalance, bukan lewat relaksasi sd->nr_balance_failed. Kalau satu scan
+ * tidak menemukan yang muat, ambil overshoot terkecil supaya CPU idle
+ * tidak menunggu puluhan milidetik.
+ */
+SCHED_FEAT(LB_CONCEDE_CHEAPEST, true)
+
 SCHED_FEAT(WA_IDLE, true)
 SCHED_FEAT(WA_WEIGHT, true)
 SCHED_FEAT(WA_BIAS, true)

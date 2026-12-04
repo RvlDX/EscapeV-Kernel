@@ -362,7 +362,7 @@
 		#io-channel-cells = <1>;
 		compatible = "qcom,wt_chg";
 		qcom,fv-max-uv = <4470000>;
-		qcom,fcc-max-ua = <12400000>;
+		qcom,fcc-max-ua = <13000000>;
 		qcom,batt_iterm = <250000>;
 		io-channels =
 			<&pmk8350_vadc PMK8350_ADC7_AMUX_THM4_100K_PU>,

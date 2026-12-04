@@ -204,6 +204,7 @@ static DEFINE_RWLOCK(shrinker_rwlock);
  */
 #define SHRINKER_REGISTERING ((struct shrinker *)~0UL)
 
+static DECLARE_RWSEM(shrinker_rwsem);
 static DEFINE_IDR(shrinker_idr);
 static int shrinker_nr_max;
 
@@ -435,11 +436,15 @@ void register_shrinker_prepared(struct shrinker *shrinker)
 	spin_lock(&shrinker_lock);
 	/* Use the RCU list mutation primitive to allow concurrent iteration */
 	list_add_tail_rcu(&shrinker->list, &shrinker_list);
-#ifdef CONFIG_MEMCG
-	if (shrinker->flags & SHRINKER_MEMCG_AWARE)
-		idr_replace(&shrinker_idr, shrinker, shrinker->id);
-#endif
 	spin_unlock(&shrinker_lock);
+#ifdef CONFIG_MEMCG
+	/* Serialize shrinker_idr updates with prealloc/unregister/shrink_slab_memcg */
+	if (shrinker->flags & SHRINKER_MEMCG_AWARE) {
+		down_write(&shrinker_rwsem);
+		idr_replace(&shrinker_idr, shrinker, shrinker->id);
+		up_write(&shrinker_rwsem);
+	}
+#endif
 }
 
 int register_shrinker(struct shrinker *shrinker)
@@ -3230,6 +3235,25 @@ static bool allow_direct_reclaim(pg_data_t *pgdat, bool using_kswapd)
 	return wmark_ok;
 }
 
+#ifndef CRITICAL_OOM_SCORE_ADJ
+#define CRITICAL_OOM_SCORE_ADJ (-900)
+#endif
+
+/*
+ * EscapeV-VT: skip direct reclaim sleep throttling for critical Android
+ * system/display/composer tasks (oom_score_adj <= -900) to avoid UI freezes.
+ */
+static __always_inline bool task_is_critical(void)
+{
+	if (current->flags & PF_KTHREAD)
+		return false;
+
+	if (unlikely(!current->signal))
+		return false;
+
+	return READ_ONCE(current->signal->oom_score_adj) <= CRITICAL_OOM_SCORE_ADJ;
+}
+
 /*
  * Throttle direct reclaimers if backing storage is backed by the network
  * and the PFMEMALLOC reserve for the preferred node is getting dangerously
@@ -3261,6 +3285,13 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
 	 * It should return quickly so it can exit and free its memory
 	 */
 	if (fatal_signal_pending(current))
+		goto out;
+
+	/*
+	 * Check before allow_direct_reclaim() so critical tasks never increment
+	 * kswapd_waiters without a matching decrement.
+	 */
+	if (task_is_critical())
 		goto out;
 
 	/*
@@ -4063,7 +4094,7 @@ static int kshrinkd(void *pgdat)
 				break;
 
 			/* Iterate down each possible priority and then wrap */
-			pri = (pri - 1) % (DEF_PRIORITY + 1);
+			pri = (pri == 0) ? DEF_PRIORITY : pri - 1;
 		}
 	}
 	current->flags &= ~PF_KSWAPD;

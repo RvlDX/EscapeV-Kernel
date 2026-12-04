@@ -3005,6 +3005,200 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	return try_to_wake_up(p, state, 0);
 }
 
+#ifdef CONFIG_SCHED_BORE
+extern uint sched_bore;
+extern uint sched_burst_fork_atavistic;
+extern uint sched_burst_cache_lifetime;
+
+static void __init sched_init_bore(void)
+{
+	init_task.se.burst_time = 0;
+	init_task.se.prev_burst_penalty = 0;
+	init_task.se.curr_burst_penalty = 0;
+	init_task.se.burst_penalty = 0;
+	init_task.se.burst_score = 0;
+	init_task.se.child_burst_last_cached = 0;
+}
+
+static inline void sched_fork_bore(struct task_struct *p)
+{
+	p->se.burst_time = 0;
+	p->se.curr_burst_penalty = 0;
+	p->se.burst_score = 0;
+	p->se.child_burst = 0;
+	p->se.child_burst_cnt = 0;
+	p->se.child_burst_last_cached = 0;
+	if (unlikely(!READ_ONCE(sched_bore))) {
+		p->se.prev_burst_penalty = 0;
+		p->se.burst_penalty = 0;
+	}
+}
+
+static u32 count_child_tasks(struct task_struct *p)
+{
+	struct task_struct *child;
+	u32 cnt = 0;
+
+	list_for_each_entry(child, &p->children, sibling)
+		cnt++;
+	return cnt;
+}
+
+static inline bool task_is_inheritable(struct task_struct *p)
+{
+	return p->sched_class == &fair_sched_class;
+}
+
+static inline bool child_burst_cache_expired(struct task_struct *p, u64 now)
+{
+	u64 expiration_time =
+		p->se.child_burst_last_cached + sched_burst_cache_lifetime;
+
+	return (s64)(expiration_time - now) < 0;
+}
+
+static void __update_child_burst_cache(
+	struct task_struct *p, u32 cnt, u32 sum, u64 now)
+{
+	u8 avg = 0;
+
+	if (cnt)
+		avg = sum / cnt;
+	p->se.child_burst = max(avg, p->se.burst_penalty);
+	p->se.child_burst_cnt = cnt;
+	p->se.child_burst_last_cached = now;
+}
+
+static inline void update_child_burst_direct(struct task_struct *p, u64 now)
+{
+	struct task_struct *child;
+	u32 cnt = 0, sum = 0;
+
+	list_for_each_entry(child, &p->children, sibling) {
+		if (!task_is_inheritable(child))
+			continue;
+		cnt++;
+		sum += child->se.burst_penalty;
+	}
+
+	__update_child_burst_cache(p, cnt, sum, now);
+}
+
+static inline u8 __inherit_burst_direct(struct task_struct *parent, u64 now)
+{
+	if (child_burst_cache_expired(parent, now))
+		update_child_burst_direct(parent, now);
+
+	return parent->se.child_burst;
+}
+
+static void update_child_burst_topological(
+	struct task_struct *p, u64 now, u32 depth, u32 *acnt, u32 *asum)
+{
+	struct task_struct *child, *dec;
+	u32 cnt = 0, dcnt = 0, sum = 0;
+
+	list_for_each_entry(child, &p->children, sibling) {
+		dec = child;
+		while ((dcnt = count_child_tasks(dec)) == 1)
+			dec = list_first_entry(&dec->children,
+					       struct task_struct, sibling);
+
+		if (!dcnt || !depth) {
+			if (!task_is_inheritable(dec))
+				continue;
+			cnt++;
+			sum += dec->se.burst_penalty;
+			continue;
+		}
+		if (!child_burst_cache_expired(dec, now)) {
+			cnt += dec->se.child_burst_cnt;
+			sum += (u32)dec->se.child_burst * dec->se.child_burst_cnt;
+			continue;
+		}
+		update_child_burst_topological(dec, now, depth - 1, &cnt, &sum);
+	}
+
+	__update_child_burst_cache(p, cnt, sum, now);
+	*acnt += cnt;
+	*asum += sum;
+}
+
+static inline u8 __inherit_burst_topological(struct task_struct *anc, u64 now)
+{
+	u32 cnt = 0, sum = 0;
+
+	while (anc->real_parent != anc && count_child_tasks(anc) == 1)
+		anc = anc->real_parent;
+
+	if (child_burst_cache_expired(anc, now))
+		update_child_burst_topological(
+			anc, now, sched_burst_fork_atavistic - 1, &cnt, &sum);
+
+	return anc->se.child_burst;
+}
+
+/*
+ * Resolusi parent wajib mengikuti aturan copy_process() di kernel/fork.c
+ * karena p->real_parent baru diisi setelah sched_fork() selesai:
+ *   - CLONE_PARENT | CLONE_THREAD -> current->real_parent
+ *   - fork/clone proses normal    -> current
+ */
+static inline void inherit_burst(struct task_struct *p,
+				 unsigned long clone_flags)
+{
+	struct task_struct *parent;
+	u8 burst_cache;
+	u64 now = ktime_get_ns();
+
+	read_lock(&tasklist_lock);
+	parent = (clone_flags & (CLONE_PARENT | CLONE_THREAD)) ?
+		 current->real_parent : current;
+	if (likely(parent)) {
+		burst_cache = likely(sched_burst_fork_atavistic) ?
+			__inherit_burst_topological(parent, now) :
+			__inherit_burst_direct(parent, now);
+		p->se.prev_burst_penalty =
+			max(p->se.prev_burst_penalty, burst_cache);
+	}
+	read_unlock(&tasklist_lock);
+}
+
+/*
+ * Hitung warisan burst dan sinkronkan bobot se.load sebelum
+ * init_entity_runnable_average() dan task_fork_fair() -> place_entity().
+ * Ini juga memastikan bobot penalti current hasil dup_task_struct()
+ * di-reset bersih bila sched_bore dimatikan saat runtime.
+ */
+static void sched_post_fork_bore(struct task_struct *p,
+				 unsigned long clone_flags)
+{
+	if (p->sched_class == &fair_sched_class &&
+	    likely(READ_ONCE(sched_bore))) {
+		inherit_burst(p, clone_flags);
+		p->se.burst_penalty = p->se.prev_burst_penalty;
+		p->se.burst_score = p->se.burst_penalty >> 2;
+	} else {
+		p->se.prev_burst_penalty = 0;
+		p->se.burst_penalty = 0;
+		p->se.burst_score = 0;
+	}
+
+	if (!task_has_idle_policy(p)) {
+		int base_prio = clamp_t(int, p->static_prio - MAX_RT_PRIO,
+					0, 39);
+		int prio = min_t(int, 39, base_prio + p->se.burst_score);
+		struct load_weight *load = &p->se.load;
+
+		load->weight = scale_load(sched_prio_to_weight[prio]);
+		load->inv_weight = sched_prio_to_wmult[prio];
+		p->se.runnable_weight = load->weight;
+	} else {
+		set_load_weight(p, false);
+	}
+}
+#endif /* CONFIG_SCHED_BORE */
+
 /*
  * Perform scheduler related setup for a newly forked process p.
  * p is forked by current.
@@ -3022,6 +3216,10 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 	p->se.nr_migrations		= 0;
 	p->se.vruntime			= 0;
 	INIT_LIST_HEAD(&p->se.group_node);
+
+#ifdef CONFIG_SCHED_BORE
+	sched_fork_bore(p);
+#endif
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	p->se.cfs_rq			= NULL;
@@ -3216,6 +3414,10 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 	else
 		p->sched_class = &fair_sched_class;
 
+#ifdef CONFIG_SCHED_BORE
+	sched_post_fork_bore(p, clone_flags);
+#endif
+
 	init_entity_runnable_average(&p->se);
 	trace_android_rvh_finish_prio_fork(p);
 
@@ -3249,6 +3451,7 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 	plist_node_init(&p->pushable_tasks, MAX_PRIO);
 	RB_CLEAR_NODE(&p->pushable_dl_tasks);
 #endif
+
 	return 0;
 }
 
@@ -6994,6 +7197,11 @@ void __init sched_init(void)
 {
 	unsigned long ptr = 0;
 	int i;
+
+#ifdef CONFIG_SCHED_BORE
+	sched_init_bore();
+	pr_info("BORE (Burst-Oriented Response Enhancer) CPU Scheduler modification 5.1.0 by Masahito Suzuki\n");
+#endif
 
 	wait_bit_init();
 

@@ -71,7 +71,8 @@
  * If no ancestor relationship:
  * arbitrary, since it's serialized on rename_lock
  */
-int sysctl_vfs_cache_pressure __read_mostly = 100;
+/* EscapeV: 135 = buang cache VFS lebih agresif (RAM 7.4GB sesak). */
+int sysctl_vfs_cache_pressure __read_mostly = 135;
 EXPORT_SYMBOL_GPL(sysctl_vfs_cache_pressure);
 
 __cacheline_aligned_in_smp DEFINE_SEQLOCK(rename_lock);

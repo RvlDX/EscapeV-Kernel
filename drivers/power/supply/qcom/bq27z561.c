@@ -2878,7 +2878,7 @@ static int bq_fg_probe(struct i2c_client *client,
 	bq->batt_cyclecnt = -ENODATA;
 	bq->batt_tte = -ENODATA;
 	bq->raw_soc = -ENODATA;
-	bq->fcc_curr = 12200;
+	bq->fcc_curr = 13000;
 	bq->last_soc = -EINVAL;
 	bq->cell_ov_check = 0;
 	bq->batt_soc_old = -107;

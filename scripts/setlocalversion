@@ -51,6 +51,10 @@ scm_version()
 {
 	cd "$srctree"
 
+	# EscapeV fingerprint: suffix hash git disembunyikan.
+	# Hapus baris "return 0" di bawah untuk mengaktifkan lagi.
+	return 0
+
 	# Check for git and a git repo.
 	if test -z "$(git rev-parse --show-cdup 2>/dev/null)" &&
 	   head=$(git rev-parse --verify --short=8 HEAD 2>/dev/null); then

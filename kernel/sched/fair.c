@@ -38,6 +38,10 @@
  *
  * (default: 6ms * (1 + ilog(ncpus)), units: nanoseconds)
  */
+/*
+ * EscapeV: pertahankan 10ms (selaras baseline Android 120Hz) walau BORE aktif,
+ * karena 24ms (~3 frame 120Hz) membuat RenderThread/komposisi layar tertunda.
+ */
 unsigned int sysctl_sched_latency			= 10000000ULL;
 static unsigned int normalized_sysctl_sched_latency	= 10000000ULL;
 
@@ -86,6 +90,106 @@ unsigned int sysctl_sched_wakeup_granularity			= 2000000UL;
 static unsigned int normalized_sysctl_sched_wakeup_granularity	= 2000000UL;
 
 const_debug unsigned int sysctl_sched_migration_cost	= 0UL;
+
+#ifdef CONFIG_SCHED_BORE
+uint __read_mostly sched_bore                   = 1;
+uint __read_mostly sched_burst_smoothness_long  = 1;
+uint __read_mostly sched_burst_smoothness_short = 0;
+uint __read_mostly sched_burst_fork_atavistic   = 2;
+uint __read_mostly sched_burst_penalty_offset   = 22;
+uint __read_mostly sched_burst_penalty_scale    = 1280;
+uint __read_mostly sched_burst_cache_lifetime   = 60000000;
+
+#define MAX_BURST_PENALTY (39U << 2)
+
+/* log2(v)+1 dalam format Q8.8 (8 bit integer + 8 bit fraksi) */
+static inline u32 log2plus1_u64_u32f8(u64 v)
+{
+	u32 msb = fls64(v);
+	s32 excess_bits = msb - 9;
+	u8 fractional = (0 <= excess_bits) ? v >> excess_bits : v << -excess_bits;
+
+	return msb << 8 | fractional;
+}
+
+/* Burst penalty: makin lama task jalan tanpa tidur, makin besar penalti */
+static inline u32 calc_burst_penalty(u64 burst_time)
+{
+	u32 greed, tolerance, penalty, scaled_penalty;
+
+	greed = log2plus1_u64_u32f8(burst_time);
+	tolerance = sched_burst_penalty_offset << 8;
+	penalty = max(0, (s32)greed - (s32)tolerance);
+	scaled_penalty = penalty * sched_burst_penalty_scale >> 16;
+
+	return min(MAX_BURST_PENALTY, scaled_penalty);
+}
+
+static inline struct task_struct *task_of(struct sched_entity *se);
+
+/*
+ * Hitung ulang skor burst dan reweight task.
+ * Saat sched_bore == 0, skor dipaksa 0 sehingga task yang sebelumnya
+ * terkena penalti langsung dipulihkan ke bobot static_prio asli.
+ */
+static void update_burst_score(struct sched_entity *se)
+{
+	struct task_struct *p;
+	u8 prio, prev_prio, new_prio;
+
+	if (!entity_is_task(se))
+		return;
+
+	p = task_of(se);
+	if (unlikely(task_has_idle_policy(p)))
+		return;
+
+	prio = clamp_t(int, p->static_prio - MAX_RT_PRIO, 0, 39);
+	prev_prio = min(39, prio + se->burst_score);
+
+	se->burst_score = likely(READ_ONCE(sched_bore)) ?
+		(se->burst_penalty >> 2) : 0;
+
+	new_prio = min(39, prio + se->burst_score);
+	if (new_prio != prev_prio)
+		reweight_task(p, new_prio);
+}
+
+static void update_burst_penalty(struct sched_entity *se)
+{
+	se->curr_burst_penalty = calc_burst_penalty(se->burst_time);
+	se->burst_penalty = max(se->prev_burst_penalty, se->curr_burst_penalty);
+	update_burst_score(se);
+}
+
+/* smoothing biner: naik/turun bertahap, bukan loncat */
+static inline u32 binary_smooth(u32 new, u32 old)
+{
+	int increment = new - old;
+
+	return (0 <= increment) ?
+		old + (increment >> (int)sched_burst_smoothness_long) :
+		old - (-increment >> (int)sched_burst_smoothness_short);
+}
+
+static void restart_burst(struct sched_entity *se)
+{
+	se->burst_penalty = se->prev_burst_penalty =
+		binary_smooth(se->curr_burst_penalty, se->prev_burst_penalty);
+	se->curr_burst_penalty = 0;
+	se->burst_time = 0;
+	update_burst_score(se);
+}
+
+static inline void reset_task_bore(struct sched_entity *se)
+{
+	se->burst_time = 0;
+	se->prev_burst_penalty = 0;
+	se->curr_burst_penalty = 0;
+	se->burst_penalty = 0;
+	update_burst_score(se);
+}
+#endif /* CONFIG_SCHED_BORE */
 
 #ifdef CONFIG_SMP
 /*
@@ -858,7 +962,19 @@ static void update_curr(struct cfs_rq *cfs_rq)
 	curr->sum_exec_runtime += delta_exec;
 	schedstat_add(cfs_rq->exec_clock, delta_exec);
 
+#ifdef CONFIG_SCHED_BORE
+	if (likely(READ_ONCE(sched_bore))) {
+		curr->burst_time += delta_exec;
+		update_burst_penalty(curr);
+		curr->vruntime += max(1ULL, calc_delta_fair(delta_exec, curr));
+	} else {
+		if (unlikely(curr->burst_score))
+			reset_task_bore(curr);
+		curr->vruntime += calc_delta_fair(delta_exec, curr);
+	}
+#else
 	curr->vruntime += calc_delta_fair(delta_exec, curr);
+#endif
 	update_min_vruntime(cfs_rq);
 
 	if (entity_is_task(curr)) {
@@ -2891,22 +3007,28 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 		account_entity_dequeue(cfs_rq, se);
 		dequeue_runnable_load_avg(cfs_rq, se);
 	}
-	dequeue_load_avg(cfs_rq, se);
+#ifdef CONFIG_SMP
+	if (likely(se->avg.last_update_time))
+		dequeue_load_avg(cfs_rq, se);
+#endif
 
 	se->runnable_weight = runnable;
 	update_load_set(&se->load, weight);
 
 #ifdef CONFIG_SMP
-	do {
+	if (likely(se->avg.last_update_time)) {
 		u32 divider = LOAD_AVG_MAX - 1024 + se->avg.period_contrib;
 
 		se->avg.load_avg = div_u64(se_weight(se) * se->avg.load_sum, divider);
 		se->avg.runnable_load_avg =
 			div_u64(se_runnable(se) * se->avg.runnable_load_sum, divider);
-	} while (0);
+		enqueue_load_avg(cfs_rq, se);
+	} else if (entity_is_task(se)) {
+		se->avg.runnable_load_avg = se->avg.load_avg =
+			scale_load_down(weight);
+	}
 #endif
 
-	enqueue_load_avg(cfs_rq, se);
 	if (se->on_rq) {
 		account_entity_enqueue(cfs_rq, se);
 		enqueue_runnable_load_avg(cfs_rq, se);
@@ -3704,6 +3826,14 @@ static inline unsigned long task_util(struct task_struct *p)
 	return READ_ONCE(p->se.avg.util_avg);
 }
 
+static inline unsigned long task_runnable(struct task_struct *p)
+{
+	u32 divider = LOAD_AVG_MAX - 1024 + READ_ONCE(p->se.avg.period_contrib);
+
+	return div_u64(READ_ONCE(p->se.avg.runnable_load_sum) << SCHED_CAPACITY_SHIFT,
+		       divider);
+}
+
 static inline unsigned long _task_util_est(struct task_struct *p)
 {
 	struct util_est ue = READ_ONCE(p->se.avg.util_est);
@@ -3832,6 +3962,13 @@ static inline void util_est_update(struct cfs_rq *cfs_rq,
 	 */
 	if (task_util(p) > capacity_orig_of(cpu_of(rq_of(cfs_rq))))
 		return;
+
+	/*
+	 * To avoid underestimate of task utilization, skip updates of EWMA if
+	 * we cannot grant that thread got all CPU time it wanted.
+	 */
+	if ((ue.enqueued + UTIL_EST_MARGIN) < task_runnable(p))
+		goto done;
 
 	/*
 	 * Update Task's estimated utilization
@@ -5463,6 +5600,19 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
 	int idle_h_nr_running = task_has_idle_policy(p);
+
+#ifdef CONFIG_SCHED_BORE
+	if (task_sleep) {
+		if (likely(READ_ONCE(sched_bore))) {
+			cfs_rq = cfs_rq_of(se);
+			if (cfs_rq->curr == se)
+				update_curr(cfs_rq);
+			restart_burst(se);
+		} else if (unlikely(se->burst_score)) {
+			reset_task_bore(se);
+		}
+	}
+#endif
 
 	util_est_dequeue(&rq->cfs, p);
 
@@ -7211,14 +7361,28 @@ static void yield_task_fair(struct rq *rq)
 	struct task_struct *curr = rq->curr;
 	struct cfs_rq *cfs_rq = task_cfs_rq(curr);
 	struct sched_entity *se = &curr->se;
+#ifdef CONFIG_SCHED_BORE
+	bool bore_on = likely(READ_ONCE(sched_bore));
+#endif
 
 	/*
 	 * Are we the only task in the tree?
 	 */
+#if !defined(CONFIG_SCHED_BORE)
 	if (unlikely(rq->nr_running == 1))
 		return;
 
 	clear_buddies(cfs_rq, se);
+#else
+	if (unlikely(!bore_on)) {
+		if (unlikely(se->burst_score))
+			reset_task_bore(se);
+		if (unlikely(rq->nr_running == 1))
+			return;
+
+		clear_buddies(cfs_rq, se);
+	}
+#endif
 
 	if (curr->policy != SCHED_BATCH) {
 		update_rq_clock(rq);
@@ -7233,6 +7397,16 @@ static void yield_task_fair(struct rq *rq)
 		 */
 		rq_clock_skip_update(rq);
 	}
+
+#ifdef CONFIG_SCHED_BORE
+	if (likely(bore_on)) {
+		restart_burst(se);
+		if (unlikely(rq->nr_running == 1))
+			return;
+
+		clear_buddies(cfs_rq, se);
+	}
+#endif
 
 	set_skip_buddy(se);
 }
@@ -7389,6 +7563,10 @@ enum group_type {
 #define LBF_SOME_PINNED	0x08
 #define LBF_NOHZ_STATS	0x10
 #define LBF_NOHZ_AGAIN	0x20
+
+/* EscapeV/Cambyses: flag tambahan (nilai 0x20/0x40 kosong di 5.4) */
+#define LBF_MOVED		0x40
+#define LBF_DST_REDIRECTED	0x80
 
 struct lb_env {
 	struct sched_domain	*sd;
@@ -7651,9 +7829,50 @@ static const unsigned int sched_nr_migrate_break = 32;
  *
  * Returns number of detached tasks if successful and 0 otherwise.
  */
+
+/*
+ * Cambyses (backport 5.4) - Masahito Suzuki
+ *
+ * Concession: kalau satu scan tidak menemukan task yang "pas" dengan sisa
+ * imbalance, ambil task dengan overshoot terkecil asalkan masih mengecilkan
+ * imbalance. Ini mencegah CPU idle menunggu puluhan milidetik.
+ */
+struct lb_concession {
+	struct task_struct	*p;
+	unsigned long		cost;
+};
+
+static inline bool lb_concede_cheapest(struct lb_env *env)
+{
+	return sched_feat(LB_CONCEDE_CHEAPEST) && env->idle != CPU_NOT_IDLE &&
+	       !(env->flags & LBF_DST_REDIRECTED);
+}
+
+static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
+			 struct task_struct *p, unsigned long cost)
+{
+	if (!lb_concede_cheapest(env))
+		return (cost / 2) <= env->imbalance;
+
+	if (cost <= env->imbalance)
+		return true;
+
+	/* cost < 2*imbalance, ditulis agar tidak overflow */
+	if (cost - env->imbalance >= env->imbalance)
+		return false;
+
+	if (!concession->p || cost < concession->cost) {
+		concession->p = p;
+		concession->cost = cost;
+	}
+
+	return false;
+}
+
 static int detach_tasks(struct lb_env *env)
 {
 	struct list_head *tasks = &env->src_rq->cfs_tasks;
+	struct lb_concession concession = { NULL, 0 };
 	struct task_struct *p;
 	unsigned long load;
 	int detached = 0;
@@ -7701,13 +7920,14 @@ static int detach_tasks(struct lb_env *env)
 		if (sched_feat(LB_MIN) && load < 16 && !env->sd->nr_balance_failed)
 			goto next;
 
-		if ((load / 2) > env->imbalance)
+		if (!lb_cost_fits(env, &concession, p, load))
 			goto next;
 
 		detach_task(p, env);
 		list_add(&p->se.group_node, &env->tasks);
 
 		detached++;
+		env->flags |= LBF_MOVED;
 		env->imbalance -= load;
 
 #ifdef CONFIG_PREEMPTION
@@ -7730,6 +7950,20 @@ static int detach_tasks(struct lb_env *env)
 		continue;
 next:
 		list_move(&p->se.group_node, tasks);
+	}
+
+	/*
+	 * Cambyses: tidak ada yang muat tapi belum ada yang pindah ->
+	 * berikan task dengan overshoot terkecil. Ini satu-satunya jalan
+	 * keluar untuk task yang lebih besar dari imbalance.
+	 */
+	if (concession.p && !(env->flags & LBF_MOVED)) {
+		detach_task(concession.p, env);
+		list_add(&concession.p->se.group_node, &env->tasks);
+
+		env->imbalance -= concession.cost;
+		env->flags |= LBF_MOVED;
+		detached++;
 	}
 
 	/*
@@ -9262,6 +9496,7 @@ more_balance:
 			env.dst_rq	 = cpu_rq(env.new_dst_cpu);
 			env.dst_cpu	 = env.new_dst_cpu;
 			env.flags	&= ~LBF_DST_PINNED;
+			env.flags	|= LBF_DST_REDIRECTED;
 			env.loop	 = 0;
 			env.loop_break	 = sched_nr_migrate_break;
 
@@ -10328,6 +10563,12 @@ static void task_fork_fair(struct task_struct *p)
 		update_curr(cfs_rq);
 		se->vruntime = curr->vruntime;
 	}
+
+#ifdef CONFIG_SCHED_BORE
+	if (likely(READ_ONCE(sched_bore)) || unlikely(se->burst_score))
+		update_burst_score(se);
+#endif
+
 	place_entity(cfs_rq, se, 1);
 
 	if (sysctl_sched_child_runs_first && curr && entity_before(curr, se)) {

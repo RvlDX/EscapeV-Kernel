@@ -20,8 +20,24 @@
 #include <linux/sched/task.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/task_work.h>
+#include <linux/suspend.h>
+#include <linux/cpuhotplug.h>
 
 #include "internals.h"
+
+#ifdef CONFIG_SMP
+static unsigned int vt_msm_drm_irq;
+static unsigned int vt_kgsl_3d0_irq;
+
+static void vt_apply_big_core_irq(unsigned int irq, unsigned int cpu)
+{
+	if (!irq || !cpu_online(cpu))
+		return;
+
+	irq_modify_status(irq, 0, _IRQ_NO_BALANCING);
+	irq_set_affinity(irq, cpumask_of(cpu));
+}
+#endif
 
 #if defined(CONFIG_IRQ_FORCED_THREADING) && !defined(CONFIG_PREEMPT_RT)
 __read_mostly bool force_irqthreads;
@@ -143,7 +159,7 @@ EXPORT_SYMBOL(synchronize_irq);
 #ifdef CONFIG_SMP
 cpumask_var_t irq_default_affinity;
 
-static bool __irq_can_set_affinity(struct irq_desc *desc)
+bool __irq_can_set_affinity(struct irq_desc *desc)
 {
 	if (!desc || !irqd_can_balance(&desc->irq_data) ||
 	    !desc->irq_data.chip || !desc->irq_data.chip->irq_set_affinity)
@@ -1769,6 +1785,19 @@ __setup_irq(unsigned int irq, struct irq_desc *desc, struct irqaction *new)
 	register_irq_proc(irq, desc);
 	new->dir = NULL;
 	register_handler_proc(irq, new);
+
+#ifdef CONFIG_SMP
+	if (new->name) {
+		if (!strcmp(new->name, "msm_drm")) {
+			WRITE_ONCE(vt_msm_drm_irq, irq);
+			vt_apply_big_core_irq(irq, 7);
+		} else if (!strcmp(new->name, "kgsl_3d0_irq")) {
+			WRITE_ONCE(vt_kgsl_3d0_irq, irq);
+			vt_apply_big_core_irq(irq, 6);
+		}
+	}
+#endif
+
 	return 0;
 
 mismatch:
@@ -1968,6 +1997,15 @@ static struct irqaction *__free_irq(struct irq_desc *desc, void *dev_id)
 		irq_release_resources(desc);
 		chip_bus_sync_unlock(desc);
 		irq_remove_timings(desc);
+#ifdef CONFIG_SMP
+		if (irq == READ_ONCE(vt_msm_drm_irq)) {
+			WRITE_ONCE(vt_msm_drm_irq, 0);
+			irq_modify_status(irq, _IRQ_NO_BALANCING, 0);
+		} else if (irq == READ_ONCE(vt_kgsl_3d0_irq)) {
+			WRITE_ONCE(vt_kgsl_3d0_irq, 0);
+			irq_modify_status(irq, _IRQ_NO_BALANCING, 0);
+		}
+#endif
 	}
 
 	mutex_unlock(&desc->request_mutex);
@@ -2882,3 +2920,37 @@ int irq_set_irqchip_state(unsigned int irq, enum irqchip_irq_state which,
 	return err;
 }
 EXPORT_SYMBOL_GPL(irq_set_irqchip_state);
+
+#ifdef CONFIG_SMP
+static int vt_irq_cpu_online(unsigned int cpu)
+{
+	if (cpu == 7)
+		vt_apply_big_core_irq(READ_ONCE(vt_msm_drm_irq), 7);
+	else if (cpu == 6)
+		vt_apply_big_core_irq(READ_ONCE(vt_kgsl_3d0_irq), 6);
+	return 0;
+}
+
+static int vt_irq_pm_notify(struct notifier_block *nb, unsigned long mode,
+			    void *unused)
+{
+	if (mode == PM_POST_SUSPEND) {
+		vt_apply_big_core_irq(READ_ONCE(vt_msm_drm_irq), 7);
+		vt_apply_big_core_irq(READ_ONCE(vt_kgsl_3d0_irq), 6);
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block vt_irq_pm_nb = {
+	.notifier_call = vt_irq_pm_notify,
+};
+
+static int __init vt_irq_pm_init(void)
+{
+	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "genirq/vt_bigcore:online",
+			  vt_irq_cpu_online, NULL);
+	register_pm_notifier(&vt_irq_pm_nb);
+	return 0;
+}
+late_initcall(vt_irq_pm_init);
+#endif

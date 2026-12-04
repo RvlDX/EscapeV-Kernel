@@ -31,6 +31,7 @@
 #include <linux/version.h>
 #include <linux/delay.h>
 #include <linux/mutex.h>
+#include <linux/pm_qos.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
@@ -467,6 +468,11 @@ struct goodix_ts_core {
 #endif
 	atomic_t irq_enabled;
 	atomic_t suspended;
+	atomic_t irq_rt_set;
+	struct pm_qos_request pm_qos_req;
+	struct delayed_work pm_qos_release_work;
+	struct mutex pm_qos_lock;
+	bool pm_qos_active;
 	u32 drv_num;
 	u32 sen_num;
 
