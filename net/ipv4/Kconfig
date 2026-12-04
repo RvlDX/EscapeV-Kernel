@@ -665,6 +665,14 @@ config TCP_CONG_BBR
 	bufferbloat, policers, or AQM schemes that do not provide a delay
 	signal. It requires the fq ("Fair Queue") pacing packet scheduler.
 
+config TCP_CONG_BBR3
+	tristate "BBRv3 TCP (on-demand)"
+	default n
+	---help---
+	  BBRv3 congestion control with explicit loss/inflight ceiling, gentle
+	  0.5x BDP PROBE_RTT, and smoother 0.90x PROBE_BW drain. Registered as
+	  "bbr3" for on-demand runtime testing while keeping boot default intact.
+
 choice
 	prompt "Default TCP congestion control"
 	default DEFAULT_CUBIC

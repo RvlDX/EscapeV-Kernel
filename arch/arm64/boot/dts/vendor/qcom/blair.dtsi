@@ -1301,9 +1301,13 @@
 		interrupt-names = "dcvsh0_int", "dcvsh1_int";
 		#freq-domain-cells = <2>;
 
-		qcom,cpufreq-table-0 =
-			<1708800>,
-			<1804800>;
+		/*
+		 * EscapeV: whitelist little-core DIHAPUS.
+		 * Tanpa whitelist, qcom-cpufreq-hw memakai seluruh entry LUT
+		 * hardware -> little core bisa low freq (300/576/691 MHz dst),
+		 * bukan terkunci di 1708/1804 MHz saja.
+		 * Big core tetap utuh.
+		 */
 
 		qcom,cpufreq-table-1 =
 			<1228800>,

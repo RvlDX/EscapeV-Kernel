@@ -27,7 +27,7 @@
 #else
 #define BATT_MAX_CHG_VOLT           4472
 #endif
-#define BATT_FAST_CHG_CURR          12200
+#define BATT_FAST_CHG_CURR          13000
 #define	BUS_OVP_THRESHOLD           12000
 #define	BUS_OVP_ALARM_THRESHOLD     9500
 
@@ -1290,16 +1290,74 @@ static int usbpd_update_ibat_curr(struct usbpd_pm *pdpm)
 #define CHG_CUR_VOLT2           4285
 #define CHG_CUR_VOLT3           4385
 #define CHG_CUR_VOLT4           4472
-#define CHG_VOLT1_MAX_CUR       12200
-#define CHG_VOLT2_MAX_CUR       8620
-#define CHG_VOLT3_MAX_CUR       7150
-#define CHG_VOLT4_MAX_CUR       5680
+/* EscapeV Mode A (default): Step 1..4 = 13A / 10A / 8A / 6A; cool 10-15C tetap 5.68A. */
+#define CHG_VOLT1_MAX_CUR       13000
+#define CHG_VOLT2_MAX_CUR       10000
+#define CHG_VOLT3_MAX_CUR       8000
+#define CHG_VOLT4_MAX_CUR       6000
 #define CHG_VOLT5_MAX_CUR       3230
+#define CHG_VOLT_COOL_MAX_CUR   5680
+
+/* EscapeV Mode B (boost/cooler): Step 1..4 = 13A (<4220mV) / 12A (<4300mV) / 10A (<4385mV) / 7A. */
+#define CHG_CUR_VOLT1_BOOST     4220
+#define CHG_CUR_VOLT2_BOOST     4300
+#define CHG_VOLT1_MAX_CUR_BOOST 13000
+#define CHG_VOLT2_MAX_CUR_BOOST 12000
+#define CHG_VOLT3_MAX_CUR_BOOST 10000
+#define CHG_VOLT4_MAX_CUR_BOOST 7000
+
+/*
+ * Runtime PPS step charging profile selector:
+ *   0 = Mode A (default daily: 13A / 10A / 8A / 6A)
+ *   1 = Mode B (boost/cooler:  13A / 12A / 10A / 7A)
+ * Sysfs: /sys/module/pd_policy_manager/parameters/charge_mode
+ */
+static int charge_mode;
+
+static int charge_mode_param_set(const char *val, const struct kernel_param *kp)
+{
+	int mode;
+	int ret;
+
+	if (!val)
+		return -EINVAL;
+
+	ret = kstrtoint(val, 10, &mode);
+	if (ret)
+		return ret;
+
+	if (mode != 0 && mode != 1)
+		return -EINVAL;
+
+	WRITE_ONCE(charge_mode, mode);
+	return 0;
+}
+
+static int charge_mode_param_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(charge_mode));
+}
+
+static const struct kernel_param_ops charge_mode_param_ops = {
+	.set = charge_mode_param_set,
+	.get = charge_mode_param_get,
+};
+
+module_param_cb(charge_mode, &charge_mode_param_ops, &charge_mode, 0644);
+MODULE_PARM_DESC(charge_mode, "PPS charging profile: 0=Mode A (13/10/8/6A @45C), 1=Mode B boost (13/12/10/7A @46.5C)");
+
+/* Returns true when Mode B (boost/cooler) is active via sysfs charge_mode=1. */
+bool escapev_charge_boost_enabled(void)
+{
+	return READ_ONCE(charge_mode) == 1;
+}
+EXPORT_SYMBOL_GPL(escapev_charge_boost_enabled);
 
 #define CHG_BAT_TEMP_MIN      50
 #define CHG_BAT_TEMP_10      100
 #define CHG_BAT_TEMP_15      150
 #define CHG_BAT_TEMP_45      450
+#define CHG_BAT_TEMP_465     465
 #define CHG_BAT_TEMP_MAX      480
 static int bat_step(struct usbpd_pm *pdpm, int cur) {
 	int step = 0;
@@ -1337,24 +1395,28 @@ static int battery_sw_jeita(struct usbpd_pm *pdpm)
 	usbpd_get_iio_channel(pdpm, BMS, BMS_THERM_CURR,&therm_curr);
 
 	if (bat_temp >= CHG_BAT_TEMP_MIN && bat_temp < CHG_BAT_TEMP_MAX) {
+		bool boost_mode = READ_ONCE(charge_mode) == 1;
+		int volt2 = boost_mode ? CHG_CUR_VOLT2_BOOST : CHG_CUR_VOLT2;
+		int cur1 = boost_mode ? CHG_VOLT1_MAX_CUR_BOOST : CHG_VOLT1_MAX_CUR;
+		int cur2 = boost_mode ? CHG_VOLT2_MAX_CUR_BOOST : CHG_VOLT2_MAX_CUR;
+		int cur3 = boost_mode ? CHG_VOLT3_MAX_CUR_BOOST : CHG_VOLT3_MAX_CUR;
+		int cur4 = boost_mode ? CHG_VOLT4_MAX_CUR_BOOST : CHG_VOLT4_MAX_CUR;
+
 		pdpm->pps_temp_flag = true;
-		if (pdpm->cp.battery_cycle <= 100) {
-			cycle_volt = CHG_CUR_VOLT1;
-		} else {
-			cycle_volt = CHG_CUR_VOLT1_1;
-		}
+		/* EscapeV: hapus penalti >100 cycle (4125 mV); pilih ambang Mode A (4175 mV) atau Mode B (4220 mV). */
+		cycle_volt = boost_mode ? CHG_CUR_VOLT1_BOOST : CHG_CUR_VOLT1;
 		if (pdpm->cp.vbat_volt < cycle_volt) {
-			step_vbat = bat_step(pdpm, CHG_VOLT1_MAX_CUR);
-			pdpm->cp.set_ibat_cur = CHG_VOLT1_MAX_CUR;
-		} else if (pdpm->cp.vbat_volt >= cycle_volt && pdpm->cp.vbat_volt < CHG_CUR_VOLT2) {
-			pdpm->cp.set_ibat_cur = CHG_VOLT2_MAX_CUR;
-			step_vbat = bat_step(pdpm, CHG_VOLT2_MAX_CUR);
-		} else if (pdpm->cp.vbat_volt >= CHG_CUR_VOLT2 && pdpm->cp.vbat_volt < CHG_CUR_VOLT3) {
-			step_vbat = bat_step(pdpm, CHG_VOLT3_MAX_CUR);
-			pdpm->cp.set_ibat_cur = CHG_VOLT3_MAX_CUR;
+			step_vbat = bat_step(pdpm, cur1);
+			pdpm->cp.set_ibat_cur = cur1;
+		} else if (pdpm->cp.vbat_volt >= cycle_volt && pdpm->cp.vbat_volt < volt2) {
+			pdpm->cp.set_ibat_cur = cur2;
+			step_vbat = bat_step(pdpm, cur2);
+		} else if (pdpm->cp.vbat_volt >= volt2 && pdpm->cp.vbat_volt < CHG_CUR_VOLT3) {
+			step_vbat = bat_step(pdpm, cur3);
+			pdpm->cp.set_ibat_cur = cur3;
 		} else {
-			step_vbat = bat_step(pdpm, CHG_VOLT4_MAX_CUR);
-			pdpm->cp.set_ibat_cur = CHG_VOLT4_MAX_CUR;
+			step_vbat = bat_step(pdpm, cur4);
+			pdpm->cp.set_ibat_cur = cur4;
 		}
 		if(bat_temp < CHG_BAT_TEMP_10) {
 			step_vbat = bat_step(pdpm, CHG_VOLT5_MAX_CUR);
@@ -1364,8 +1426,8 @@ static int battery_sw_jeita(struct usbpd_pm *pdpm)
 		}
 
 		if(bat_temp < CHG_BAT_TEMP_15 && bat_temp >= CHG_BAT_TEMP_10) {
-			step_vbat = bat_step(pdpm, CHG_VOLT4_MAX_CUR);
-			pdpm->cp.set_ibat_cur = CHG_VOLT4_MAX_CUR;
+			step_vbat = bat_step(pdpm, CHG_VOLT_COOL_MAX_CUR);
+			pdpm->cp.set_ibat_cur = CHG_VOLT_COOL_MAX_CUR;
 			if(pdpm->cp.vbat_volt >= CHG_CUR_VOLT_NORMAL)
 				step_vbat = -1;
 		}
@@ -1656,7 +1718,8 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 
         if (pdpm->cp.vbat_volt < pm_config.min_vbat_for_cp) {
             pr_notice("batt_volt-%d, waiting...\n", pdpm->cp.vbat_volt);
-        } else if (bat_temp >= CHG_BAT_TEMP_45 || bat_temp < CHG_BAT_TEMP_MIN) {
+        } else if (bat_temp >= (escapev_charge_boost_enabled() ? CHG_BAT_TEMP_465 : CHG_BAT_TEMP_45) ||
+                   bat_temp < CHG_BAT_TEMP_MIN) {
 			pr_notice("bat_temp-%d is too high for cp", bat_temp);
         } else if (pdpm->pps_leave) {
             pr_notice("bat capacity or therm_curr or pps_leave");

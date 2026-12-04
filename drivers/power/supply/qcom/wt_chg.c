@@ -302,7 +302,7 @@ static const char * const qc_power_supply_usb_type_text[] = {
 };
 
 static int thermal_mitigation[] = {
-	12400000, 12000000, 11500000, 11000000, 10500000,
+	13000000, 12000000, 11500000, 11000000, 10500000,
 	10000000, 9500000, 9000000, 8500000, 8000000,
 	7500000, 7000000, 6500000, 6000000, 5500000,
 	5000000, 4500000, 4000000, 3500000, 3000000,
@@ -933,174 +933,48 @@ static int sw_battery_recharge(struct batt_chg *chg)
 #define CHG_BAT_TEMP_9	450
 #define CHG_BAT_TEMP_10 460
 #define CHG_BAT_TEMP_11 470
+#define CHG_BAT_TEMP_BOOST_RELEASE	445
+#define CHG_BAT_TEMP_BOOST_THROTTLE	465
+#define CHG_BAT_TEMP_BOOST_HARD		475
+
+#if IS_ENABLED(CONFIG_CHARGER_SC8551)
+extern bool escapev_charge_boost_enabled(void);
+#else
+static inline bool escapev_charge_boost_enabled(void)
+{
+	return false;
+}
+#endif
 
 int power_off_charge_them(struct batt_chg *chg, int temp)
 {
+	bool boost = escapev_charge_boost_enabled();
+	int temp_hard = boost ? CHG_BAT_TEMP_BOOST_HARD : CHG_BAT_TEMP_10;
+	int temp_throttle = boost ? CHG_BAT_TEMP_BOOST_THROTTLE : CHG_BAT_TEMP_9;
+	int temp_release = boost ? CHG_BAT_TEMP_BOOST_RELEASE : CHG_BAT_TEMP_7;
 	int cur;
 
-	if (temp < CHG_BAT_TEMP_1) {
-		if (chg->therm_step == 0) {
-			chg->therm_step = 0;
-			cur = 12200;
-		} else {
-			if (temp < CHG_BAT_TEMP_0) {
-				cur = 12200;
-				chg->therm_step = 0;
-			} else {
-				cur = 11000;
-				chg->therm_step = 1;
-			}
-		}
-	} else if (temp >= CHG_BAT_TEMP_1 && temp < CHG_BAT_TEMP_2) {
-		if (chg->therm_step <= 1) {
-			cur = 11000;
-			chg->therm_step = 1;
-		} else if (chg->therm_step == 2) {
-			if(temp < CHG_BAT_TEMP_1) {
-				cur = 11000;
-				chg->therm_step = 1;
-			} else {
-				cur = 10000;
-				chg->therm_step = 2;
-			}
-		} else {
-			cur = 10000;
-			chg->therm_step = 2;
-		}
-	} else if (temp >= CHG_BAT_TEMP_2 && temp < CHG_BAT_TEMP_3) {
-		if (chg->therm_step <= 2) {
-			cur = 10000;
-			chg->therm_step = 2;
-		} else if(chg->therm_step == 3) {
-			if(temp < CHG_BAT_TEMP_2) {
-				cur = 10000;
-				chg->therm_step = 2;
-			} else {
-				cur = 9000;
-				chg->therm_step = 3;
-			}
-		} else {
-			cur = 9000;
-			chg->therm_step = 3;
-		}
-	} else if (temp >= CHG_BAT_TEMP_3 && temp < CHG_BAT_TEMP_4) {
-		if (chg->therm_step <= 3) {
-			cur = 9000;
-			chg->therm_step = 3;
-		} else if(chg->therm_step == 4) {
-			if(temp < CHG_BAT_TEMP_3) {
-				cur = 9000;
-				chg->therm_step = 3;
-			} else {
-				cur = 8000;
-				chg->therm_step = 4;
-			}
-		} else {
-			cur = 8000;
-			chg->therm_step = 4;
-		}
-	} else if (temp >= CHG_BAT_TEMP_4 && temp < CHG_BAT_TEMP_5) {
-		if (chg->therm_step <= 4) {
-			cur = 8000;
-			chg->therm_step = 4;
-		} else if(chg->therm_step == 5) {
-			if(temp < CHG_BAT_TEMP_4) {
-				cur = 8000;
-				chg->therm_step = 4;
-			} else {
-				cur = 7000;
-				chg->therm_step = 5;
-			}
-		} else {
-			cur = 7000;
-			chg->therm_step = 5;
-		}
-	} else if (temp >= CHG_BAT_TEMP_5 && temp < CHG_BAT_TEMP_6) {
-		if (chg->therm_step <= 5) {
-			cur = 7000;
-			chg->therm_step = 5;
-		} else if (chg->therm_step == 6) {
-			if(temp < CHG_BAT_TEMP_5) {
-				cur = 7000;
-				chg->therm_step = 5;
-			} else {
-				cur = 7000;
-				chg->therm_step = 6;
-			}
-		} else {
-			cur = 6000;
-			chg->therm_step = 6;
-		}
-	} else if (temp >= CHG_BAT_TEMP_6 && temp < CHG_BAT_TEMP_7) {
-		if (chg->therm_step <= 6) {
-			cur = 6000;
-			chg->therm_step = 6;
-		} else if (chg->therm_step == 7) {
-			if(temp < CHG_BAT_TEMP_6) {
-				cur = 6000;
-				chg->therm_step = 6;
-			} else {
-				cur = 5000;
-				chg->therm_step = 7;
-			}
-		} else {
-			cur = 5000;
-			chg->therm_step = 7;
-		}
-	} else if (temp >= CHG_BAT_TEMP_7 && temp < CHG_BAT_TEMP_8) {
-		if (chg->therm_step <= 7) {
-			cur = 5000;
-			chg->therm_step = 7;
-		} else if (chg->therm_step == 8) {
-			if (temp < CHG_BAT_TEMP_7) {
-				cur = 5000;
-				chg->therm_step = 7;
-			} else {
-				cur = 4000;
-				chg->therm_step = 8;
-			}
-		} else {
-			cur = 4000;
-			chg->therm_step = 8;
-		}
-	} else if (temp >= CHG_BAT_TEMP_8 && temp < CHG_BAT_TEMP_9) {
-		if (chg->therm_step <= 8) {
-			cur = 4000;
-			chg->therm_step = 8;
-		} else if (chg->therm_step == 9) {
-			if (temp < CHG_BAT_TEMP_8) {
-				cur = 4000;
-				chg->therm_step = 8;
-			} else {
-				cur = 3000;
-				chg->therm_step = 9;
-			}
-		} else {
-			cur = 3000;
-			chg->therm_step = 9;
-		}
-	} else if (temp >= CHG_BAT_TEMP_9 && temp < CHG_BAT_TEMP_11) {
-		if (chg->therm_step <= 9) {
-			cur = 3000;
-			chg->therm_step = 9;
-		} else if (chg->therm_step == 10) {
-			if(temp < CHG_BAT_TEMP_10) {
-				cur = 3000;
-				chg->therm_step = 9;
-			} else {
-				cur = 2000;
-				chg->therm_step = 10;
-			}
-		} else {
-			cur = 2000;
-			chg->therm_step = 10;
-		}
-	} else if (temp >= CHG_BAT_TEMP_11 && temp < 480) {
+	/*
+	 * EscapeV thermal guard:
+	 *   Mode A (0, default): tahan 13A di < 45.0 C; throttle >= 45.0 C (3A) / >= 46.0 C (2A); lepas < 43.0 C.
+	 *   Mode B (1, boost):   tahan 13A di < 46.5 C; throttle >= 46.5 C (3A) / >= 47.5 C (2A); lepas < 44.5 C.
+	 * Hard cutoff JEITA/PPS tetap di 48.0 C.
+	 */
+	if (temp >= temp_hard) {
 		cur = 2000;
 		chg->therm_step = 10;
+	} else if (temp >= temp_throttle) {
+		cur = (chg->therm_step >= 10) ? 2000 : 3000;
+		if (chg->therm_step < 9)
+			chg->therm_step = 9;
+	} else if (temp >= temp_release && chg->therm_step >= 9) {
+		cur = 4000;
+		chg->therm_step = 9;
 	} else {
-		cur = 2000;
+		cur = 13000;
+		chg->therm_step = 0;
 	}
+
 	return cur;
 }
 
@@ -1163,12 +1037,26 @@ static int sw_battery_jeita(struct batt_chg *chg)
 
 	if (chg->batt_auth && chg->pd_auth) {
 		if (temp >= chg->dt.jeita_temp_step4 && temp < chg->dt.jeita_temp_step5)
-			cur = 12200;
+			cur = 13000;
 		if (get_boot_mode()) {
 			them_curr = power_off_charge_them(chg, temp);
-			cur = 12050;
-		} else
-			them_curr = thermal_mitigation[chg->system_temp_level] / 1000;
+			cur = 13000;
+		} else {
+			int lvl = clamp_val(chg->system_temp_level, 0,
+					    (int)ARRAY_SIZE(thermal_mitigation) - 1);
+			them_curr = thermal_mitigation[lvl] / 1000;
+			/* EscapeV: abaikan throttle dini mi_thermald di 15.0 - <45.0 C
+			 * (kecuali charging-control ROM <= 2000 mA); throttle di >= 45.0 C
+			 * dengan hysteresis lepas di < 43.0 C. */
+			if (them_curr > 2000 && temp >= chg->dt.jeita_temp_step4) {
+				int cell_lim = power_off_charge_them(chg, temp);
+
+				if (chg->therm_step == 0)
+					them_curr = 13000;
+				else
+					them_curr = min(them_curr, cell_lim);
+			}
+		}
 		cur = min(cur, them_curr);
 		batt_set_iio_channel(chg, BMS, BATT_QG_FCC_MAX, cur);
 		if (chg->is_pps_on && !chg->fastcharge_mode && chg->pd_auth) {
@@ -1176,10 +1064,13 @@ static int sw_battery_jeita(struct batt_chg *chg)
 			chg->fastcharge_mode = 1;
 		}
 	} else {
-		if (get_boot_mode())
+		if (get_boot_mode()) {
 			them_curr = power_off_charge_them(chg, temp);
-		else
-			them_curr = thermal_mitigation[chg->system_temp_level] / 1000;
+		} else {
+			int lvl = clamp_val(chg->system_temp_level, 0,
+					    (int)ARRAY_SIZE(thermal_mitigation) - 1);
+			them_curr = thermal_mitigation[lvl] / 1000;
+		}
 		cur = min(cur, them_curr);
 		batt_set_iio_channel(chg, BMS, BATT_QG_FCC_MAX, cur);
 	}
@@ -1927,8 +1818,8 @@ static int wt_init_usb_psy(struct batt_chg *chg)
 
 static int batt_init_config(struct batt_chg *chg)
 {
-	chg->input_batt_current_max = 6100000;
-	chg->batt_current_max = 12200000;
+	chg->input_batt_current_max = 6500000;
+	chg->batt_current_max = 13000000;
 	chg->mishow_flag = 0;
 	chg->charge_voltage_max = 4450000;
 	chg->charge_design_voltage_max = 11000000;
