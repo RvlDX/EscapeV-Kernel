@@ -1,182 +1,23 @@
-# How do I submit patches to Android Common Kernels
+# EscapeV-Kernel for POCO X4 Pro 5G / Redmi Note 11 Pro 5G (veux / peux)
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
+Linux `5.4.302` kernel for Qualcomm Snapdragon 695 (`sm6375` / `blair`), based on [`VoltageOS-Devices/kernel_xiaomi_sm6375`](https://github.com/VoltageOS-Devices/kernel_xiaomi_sm6375) (`17`)
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+## Branches
+- **`17`** *(current)* — Normal variant (`-EscapeV`) with **backslashxx KernelSU** (`32731`, `CONFIG_KSU_TAMPER_SYSCALL_TABLE=y`, manager `me.weishu.kernelsu`) + **[NoMount](https://github.com/maxsteeel/nomount) v23**
+- **`17-susfs`** — SUSFS variant (`-EscapeV-SUSFS`) with **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (`com.sukisu.nova`, `CONFIG_KPM=n`) + **SUSFS v2.4.0** + **[NoMount](https://github.com/maxsteeel/nomount) v23**
 
-# Common Kernel patch requirements
+## Backports
+- **BORE 5.1.0 & Cambyses** — Backported Masahito Suzuki's Burst-Oriented Response Enhancer (`CONFIG_SCHED_BORE=y`, preserving `10 ms` wakeup granularity) and Cambyses load balancing (`LB_ROTATE_BLOCK`, `LB_CONCEDE_CHEAPEST`), alongside VoltageOS base **CASS** (`CONFIG_SCHED_CASS=y`)
+- **Sultan SBalance IRQ Balancer** — Adapted in-kernel deferrable IRQ balancer (`POLL_MSEC=3000`, `THRESH=1024`) with `CONFIG_SBALANCE_EXCLUDE_CPUS="6-7"`
+- **ADIOS `3.3.0` & Samsung SSG** — Backported Masahito Suzuki's Adaptive Deadline I/O Scheduler and Samsung Generic I/O scheduler (`CONFIG_MQ_IOSCHED_ADIOS=y`, `CONFIG_MQ_IOSCHED_SSG=y`; boot default stays `mq-deadline`)
+- **[TCP BBRv3](https://github.com/google/bbr)** — Backported `bbr3` congestion control (`CONFIG_TCP_CONG_BBR3=y`) + `FQ` / `CoDel` / `FQ_CoDel`; boot default stays `CUBIC` + `pfifo_fast` (switch via `sysctl -w net.ipv4.tcp_congestion_control=bbr3`)
+- **[LZ4](https://github.com/lz4/lz4) `1.10.0` & [ARM64 String/CSUM Routines](https://github.com/ARM-software/optimized-routines)** — Upgraded LZ4 with ARM64 NEON/SIMD decompressor (`-DLZ4_FAST_DEC_LOOP=1`), backported ARM64 `memcpy`/`memcmp`/`memchr`/`strcmp`/`strlen`/`strncmp`/`csum.c`, and 4x `DC ZVA` `clear_page.S`
+- **[Swappiness 0–200](https://docs.kernel.org/admin-guide/sysctl/vm.html#swappiness)** — Extended `memory.swappiness` range to `200`, `sysctl_vfs_cache_pressure=135`, plus `kshrinkd()` priority wrap, `shrinker_rwsem`, `zs_compact()`, and `zram_reset_device()` lock fixes
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
-
-Additional requirements are listed below based on patch type
-
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
-
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry-picked from ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry-picked from ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [ Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
-
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
-# Vibrator driver for HHG device
-## How to merge the driver into kernel source tree
-
- 1. Copy \${this_project}/drivers/hid/hid-aksys.c into \${your_kernel_root}/drivers/hid/
-
- 2. Compare and merge \${this_project}/drivers/hid/hid-ids.h into \${your_kernel_root}/drivers/hid/hid-ids.h :
- Add the following code before the last line of this file
-
-    ```c
-		#define USB_VENDER_ID_QUALCOMM  0x0a12
-		#define USB_VENDER_ID_TEMP_HHG_AKSY 0x1234
-		#define USB_PRODUCT_ID_AKSYS_HHG  0x1000
-    ```
-
- 3. Merge \${this_project}/drivers/hid/Kconfig into \${your_kernel_root}/drivers/hid/Kconfig :
-Add the following code before the last line of this file
-
-		config HID_AKSYS_QRD
-    		tristate "AKSys gamepad USB adapter support"
-    		depends on HID
-    		---help---
-    		Support for AKSys gamepad USB adapter
-
-    	config AKSYS_QRD_FF
-    		bool "AKSys gamepad USB adapter force feedback support"
-    		depends on HID_AKSYS_QRD
-    		select INPUT_FF_MEMLESS
-    		---help---
-    		Say Y here if you have a AKSys gamepad USB adapter and want to
-    		enable force feedback support for it.
-    		
- 4. Merge \${this_project}/drivers/hid/Makefile into \${your_kernel_root}/drivers/hid/Makefile :
- Add the following code at the end of this file
-
-		obj-$(CONFIG_HID_AKSYS_QRD)	+= hid-aksys.o
-		
- 5. Modify your kernel's default build configuration file. Add the following two lines:
-
-        CONFIG_HID_AKSYS_QRD=m
-        CONFIG_AKSYS_QRD_FF=y
+## Features & Changes
+- **backslashxx KernelSU & [NoMount](https://github.com/maxsteeel/nomount)** — Integrated `backslashxx` KernelSU (`32731`, syscall-table hook, `CONFIG_KSU_NOPRINTK=y`) and in-tree NoMount v23 VFS redirection (`CONFIG_NOMOUNT=y`, `CONFIG_MODULES=y`)
+- **Unlocked Little-Core Frequency Range** — Removed `qcom,cpufreq-table-0` whitelist in `blair.dtsi` so `qcom-cpufreq-hw` exposes the full hardware OPP LUT (`qcom,cpufreq-table-1` intact), paired with a per-policy `schedutil` `1.25x` DVFS headroom LUT (quadratic taper below 15% util)
+- **Display, GPU & Touch Latency Tuning** — Pinned `msm_drm` IRQ to CPU 7 and `kgsl_3d0_irq` to CPU 6; elevated `goodix_gtx8` touch IRQ to `SCHED_FIFO` RT priority `55` with `50 us` touch-only PM-QoS DMA latency (`100 ms` idle / suspend release)
+- **Dual-Mode PPS Charging (`charge_mode`)** — Raised peak FCC to `13000 mA` (`6.5 A` input limit, `4472 mV` CV, `>100` cycle cap removed, `mi_thermald` early throttle bypassed in normal zone, `sc8551` hardware OVP/OCP & `48.0 C` cutoff intact); runtime switch at `/sys/module/pd_policy_manager/parameters/charge_mode`: `0` (default, `13/10/8/6A`, throttle `45.0 C`) or `1` (boost/cooler, `13/12/10/7A`, throttle `46.5 C`)
+- **Memory & Kernel Baseline** — Enabled `CONFIG_IO_URING=y`, `CONFIG_USERFAULTFD=y`, `CONFIG_HZ_300=y`, and Netfilter `TTL`/`HL` targets; disabled `WQ_POWER_EFFICIENT_DEFAULT`, `UBSAN`, `DEBUG_INFO`, `MEMCG`, and `VMAP_STACK` for VoltageOS `fscrypt`/`kshrinkd` stability
+- **Compiler Tuning** — Built with Clang `LLVM=1` `LLVM_IAS=1` (`CONFIG_THINLTO=y`) and `-march=armv8.2-a+lse -mtune=cortex-a55`
