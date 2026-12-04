@@ -138,9 +138,18 @@ extern int irq_do_set_affinity(struct irq_data *data,
 			       const struct cpumask *dest, bool force);
 
 #ifdef CONFIG_SMP
+extern bool __irq_can_set_affinity(struct irq_desc *desc);
 extern int irq_setup_affinity(struct irq_desc *desc);
 #else
 static inline int irq_setup_affinity(struct irq_desc *desc) { return 0; }
+#endif
+
+#ifdef CONFIG_IRQ_SBALANCE
+extern void sbalance_desc_add(struct irq_desc *desc);
+extern void sbalance_desc_del(struct irq_desc *desc);
+#else
+static inline void sbalance_desc_add(struct irq_desc *desc) { }
+static inline void sbalance_desc_del(struct irq_desc *desc) { }
 #endif
 
 /* Inline functions for support of irq chips on slow busses */
@@ -253,6 +262,9 @@ static inline void irq_state_set_masked(struct irq_desc *desc)
 
 static inline void __kstat_incr_irqs_this_cpu(struct irq_desc *desc)
 {
+#ifdef CONFIG_IRQ_SBALANCE
+	WRITE_ONCE(desc->last_cpu, raw_smp_processor_id());
+#endif
 	__this_cpu_inc(*desc->kstat_irqs);
 	__this_cpu_inc(kstat.irqs_sum);
 }

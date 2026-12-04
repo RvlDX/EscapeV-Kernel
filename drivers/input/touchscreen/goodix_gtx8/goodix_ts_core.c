@@ -27,8 +27,14 @@
 #include <linux/proc_fs.h>
 #include <linux/of_irq.h>
 #include <linux/uaccess.h>
+#include <uapi/linux/sched/types.h>
 
 #include "goodix_ts_core.h"
+
+/* EscapeV-VT: Touch IRQ RT priority (above default 50 IRQ threads) & touch-only PM-QoS */
+#define GOODIX_IRQ_RT_PRIO		(MAX_USER_RT_PRIO / 2 + 5)
+#define GOODIX_PM_QOS_LATENCY_US	50
+#define GOODIX_PM_QOS_TIMEOUT_MS	100
 
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 38)
 #include <linux/input/mt.h>
@@ -1165,6 +1171,59 @@ static void goodix_ts_report_finger(struct input_dev *dev,
 	mutex_unlock(&report_lock);
 }
 
+/*
+ * Release CPU DMA latency vote after touch idle timeout so deep sleep is
+ * never blocked once the finger lifts or the display turns off.
+ */
+static void goodix_pm_qos_release_work_fn(struct work_struct *work)
+{
+	struct goodix_ts_core *core_data = container_of(
+		to_delayed_work(work), struct goodix_ts_core,
+		pm_qos_release_work);
+
+	mutex_lock(&core_data->pm_qos_lock);
+	if (core_data->pm_qos_active &&
+	    !delayed_work_pending(&core_data->pm_qos_release_work) &&
+	    pm_qos_request_active(&core_data->pm_qos_req)) {
+		pm_qos_update_request(&core_data->pm_qos_req,
+				      PM_QOS_DEFAULT_VALUE);
+		core_data->pm_qos_active = false;
+	}
+	mutex_unlock(&core_data->pm_qos_lock);
+}
+
+static void goodix_pm_qos_touch_boost(struct goodix_ts_core *core_data)
+{
+	if (atomic_read(&core_data->suspended) ||
+	    !pm_qos_request_active(&core_data->pm_qos_req))
+		return;
+
+	mutex_lock(&core_data->pm_qos_lock);
+	if (!core_data->pm_qos_active) {
+		pm_qos_update_request(&core_data->pm_qos_req,
+				      GOODIX_PM_QOS_LATENCY_US);
+		core_data->pm_qos_active = true;
+	}
+	mod_delayed_work(system_wq, &core_data->pm_qos_release_work,
+			 msecs_to_jiffies(GOODIX_PM_QOS_TIMEOUT_MS));
+	mutex_unlock(&core_data->pm_qos_lock);
+}
+
+static void goodix_pm_qos_release_sync(struct goodix_ts_core *core_data)
+{
+	if (!pm_qos_request_active(&core_data->pm_qos_req))
+		return;
+
+	cancel_delayed_work_sync(&core_data->pm_qos_release_work);
+	mutex_lock(&core_data->pm_qos_lock);
+	if (core_data->pm_qos_active) {
+		pm_qos_update_request(&core_data->pm_qos_req,
+				      PM_QOS_DEFAULT_VALUE);
+		core_data->pm_qos_active = false;
+	}
+	mutex_unlock(&core_data->pm_qos_lock);
+}
+
 /**
  * goodix_ts_threadirq_func - Bottom half of interrupt
  * This functions is excuted in thread context,
@@ -1182,6 +1241,13 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	u8 irq_flag = 0;
 	int r;
 
+	if (unlikely(!atomic_xchg(&core_data->irq_rt_set, 1))) {
+		struct sched_param param = {
+			.sched_priority = GOODIX_IRQ_RT_PRIO,
+		};
+		sched_setscheduler_nocheck(current, SCHED_FIFO, &param);
+	}
+
 	core_data->irq_trig_cnt++;
 	/* inform external module */
 	mutex_lock(&goodix_modules.mutex);
@@ -1196,6 +1262,12 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		}
 	}
 	mutex_unlock(&goodix_modules.mutex);
+
+	/*
+	 * Apply touch-only CPU DMA latency QoS right before I2C coordinate
+	 * burst read (screen-off gestures already returned EVT_CANCEL_IRQEVT).
+	 */
+	goodix_pm_qos_touch_boost(core_data);
 
 	/* read touch data from touch device */
 	r = ts_dev->hw_ops->event_handler(ts_dev, ts_event);
@@ -1883,6 +1955,7 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 
 out:
 	goodix_ts_release_connects(core_data);
+	goodix_pm_qos_release_sync(core_data);
 	ts_info("Suspend end");
 	return 0;
 }
@@ -2373,6 +2446,14 @@ static int goodix_ts_probe(struct platform_device *pdev)
 		ts_err("create gtx workqueue fail");
 	}
 
+	mutex_init(&core_data->pm_qos_lock);
+	INIT_DELAYED_WORK(&core_data->pm_qos_release_work,
+			  goodix_pm_qos_release_work_fn);
+	core_data->pm_qos_active = false;
+	atomic_set(&core_data->irq_rt_set, 0);
+	pm_qos_add_request(&core_data->pm_qos_req,
+			   PM_QOS_CPU_DMA_LATENCY, PM_QOS_DEFAULT_VALUE);
+
 #if defined(CONFIG_WT_QGKI)
 	/*charger notifier*/
 	core_data->charger_notif.notifier_call = charger_notifier_callback;
@@ -2415,6 +2496,10 @@ static int goodix_ts_probe(struct platform_device *pdev)
 later_thread_err:
 	goodix_fw_update_uninit();
 gpio_err:
+	if (pm_qos_request_active(&core_data->pm_qos_req)) {
+		goodix_pm_qos_release_sync(core_data);
+		pm_qos_remove_request(&core_data->pm_qos_req);
+	}
 	goodix_ts_power_off(core_data);
 out:
 	kfree(core_data);
@@ -2463,6 +2548,10 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	goodix_ts_input_dev_remove(core_data);
 	goodix_ts_pen_dev_remove(core_data);
 	goodix_ts_irq_enable(core_data, false);
+	if (pm_qos_request_active(&core_data->pm_qos_req)) {
+		goodix_pm_qos_release_sync(core_data);
+		pm_qos_remove_request(&core_data->pm_qos_req);
+	}
 
 	goodix_ts_power_off(core_data);
 	goodix_ts_sysfs_exit(core_data);
