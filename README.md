@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=720&lines=BORE+5.1.0+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ+Balancer;KernelSU+32731+%7C+SukiSU-Nova+%2B+SUSFS+v2.4.0+%2B+NoMount+v23;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning;Clang+22.1.7+ThinLTO+%2B+ARMv8.2-A+LSE+%2B+LZ4+1.10+NEON" alt="EscapeV Highlights" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=720&lines=BORE+5.1.0+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ+Balancer;KernelSU+%7C+SukiSU-Nova+%2B+SUSFS+v2.4.0+%2B+NoMount+v23;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning;Clang+22.1.7+ThinLTO+%2B+ARMv8.2-A+LSE+%2B+LZ4+1.10+NEON" alt="EscapeV Highlights" />
 </p>
 
 <p align="center">
@@ -45,7 +45,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/KernelSU_32731-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="KernelSU 32731" />
+  <img src="https://img.shields.io/badge/KernelSU-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="KernelSU" />
   <img src="https://img.shields.io/badge/SukiSU--Nova-0d1117?style=for-the-badge&logo=android&logoColor=a78bfa" alt="SukiSU-Nova" />
   <img src="https://img.shields.io/badge/SUSFS_v2.4.0-0d1117?style=for-the-badge&logo=linux&logoColor=F43F5E" alt="SUSFS v2.4.0" />
   <img src="https://img.shields.io/badge/NoMount_v23-0d1117?style=for-the-badge&logo=linux&logoColor=34D399" alt="NoMount v23" />
