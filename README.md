@@ -1,23 +1,51 @@
-# EscapeV-Kernel for POCO X4 Pro 5G / Redmi Note 11 Pro 5G (veux / peux)
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:4c1d95,100:8b5cf6&height=210&section=header&text=EscapeV-Kernel&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=35&desc=Linux%205.4.302%20-%20veux%20%2F%20peux%20(sm6375)&descAlignY=56&descSize=15" alt="EscapeV-Kernel Banner" />
+</p>
 
-Linux `5.4.302` kernel for Qualcomm Snapdragon 695 (`sm6375` / `blair`), based on [`VoltageOS-Devices/kernel_xiaomi_sm6375`](https://github.com/VoltageOS-Devices/kernel_xiaomi_sm6375) (`17`)
+<p align="center">
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=720&lines=BORE+5.1.0+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ+Balancer;KernelSU+%7C+SukiSU-Nova+%2B+SUSFS+v2.4.0+%2B+NoMount+v23;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning;Clang+22.1.7+ThinLTO+%2B+ARMv8.2-A+LSE+%2B+LZ4+1.10+NEON" alt="EscapeV Highlights" />
+</p>
 
-## Branches
-- **`17`** — Normal variant (`-EscapeV`) with **backslashxx KernelSU** (`32731`, `CONFIG_KSU_TAMPER_SYSCALL_TABLE=y`, manager `me.weishu.kernelsu`) + **[NoMount](https://github.com/maxsteeel/nomount) v23**
-- **`17-susfs`** *(current)* — SUSFS variant (`-EscapeV-SUSFS`) with **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (`com.sukisu.nova`, `CONFIG_KPM=n`) + **SUSFS v2.4.0** + **[NoMount](https://github.com/maxsteeel/nomount) v23**
+<p align="center">
+  <img src="https://img.shields.io/badge/Linux-5.4.302-0d1117?style=for-the-badge&logo=linux&logoColor=FCC624&labelColor=161b22" alt="Linux 5.4.302" />
+  <img src="https://img.shields.io/badge/SoC-SM6375%20%2F%20Blair-0d1117?style=for-the-badge&logo=qualcomm&logoColor=4F8BFF&labelColor=161b22" alt="Snapdragon 695" />
+  <img src="https://img.shields.io/badge/Device-veux%20%2F%20peux-0d1117?style=for-the-badge&logo=xiaomi&logoColor=FF6900&labelColor=161b22" alt="veux / peux" />
+  <img src="https://img.shields.io/badge/Clang-22.1.7%20ThinLTO-0d1117?style=for-the-badge&logo=llvm&logoColor=a78bfa&labelColor=161b22" alt="Clang 22.1.7 ThinLTO" />
+  <img src="https://img.shields.io/badge/License-GPL--2.0-0d1117?style=for-the-badge&logo=gnu&logoColor=FFFFFF&labelColor=161b22" alt="GPL-2.0" />
+</p>
 
-## Backports
-- **BORE 5.1.0 & Cambyses** — Backported Masahito Suzuki's Burst-Oriented Response Enhancer (`CONFIG_SCHED_BORE=y`, preserving `10 ms` wakeup granularity) and Cambyses load balancing (`LB_ROTATE_BLOCK`, `LB_CONCEDE_CHEAPEST`), alongside VoltageOS base **CASS** (`CONFIG_SCHED_CASS=y`)
-- **Sultan SBalance IRQ Balancer** — Adapted in-kernel deferrable IRQ balancer (`POLL_MSEC=3000`, `THRESH=1024`) with `CONFIG_SBALANCE_EXCLUDE_CPUS="6-7"`
-- **ADIOS `3.3.0` & Samsung SSG** — Backported Masahito Suzuki's Adaptive Deadline I/O Scheduler and Samsung Generic I/O scheduler (`CONFIG_MQ_IOSCHED_ADIOS=y`, `CONFIG_MQ_IOSCHED_SSG=y`; boot default stays `mq-deadline`)
-- **[TCP BBRv3](https://github.com/google/bbr)** — Backported `bbr3` congestion control (`CONFIG_TCP_CONG_BBR3=y`) + `FQ` / `CoDel` / `FQ_CoDel`; boot default stays `CUBIC` + `pfifo_fast` (switch via `sysctl -w net.ipv4.tcp_congestion_control=bbr3`)
-- **[LZ4](https://github.com/lz4/lz4) `1.10.0` & [ARM64 String/CSUM Routines](https://github.com/ARM-software/optimized-routines)** — Upgraded LZ4 with ARM64 NEON/SIMD decompressor (`-DLZ4_FAST_DEC_LOOP=1`), backported ARM64 `memcpy`/`memcmp`/`memchr`/`strcmp`/`strlen`/`strncmp`/`csum.c`, and 4x `DC ZVA` `clear_page.S`
-- **[Swappiness 0–200](https://docs.kernel.org/admin-guide/sysctl/vm.html#swappiness)** — Extended `memory.swappiness` range to `200`, `sysctl_vfs_cache_pressure=135`, plus `kshrinkd()` priority wrap, `shrinker_rwsem`, `zs_compact()`, and `zram_reset_device()` lock fixes
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="divider" />
+</p>
 
-## Features & Changes
-- **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova), SUSFS `v2.4.0` & [NoMount](https://github.com/maxsteeel/nomount)** — Integrated SukiSU-Nova (`com.sukisu.nova`, `CONFIG_KSU_FEATURE_ADBROOT=y`, `CONFIG_KPM=n`), inline SUSFS `v2.4.0` hooks (`SUS_PATH`, `SUS_MOUNT`, `SUS_KSTAT`, `SUS_MAP`, `SPOOF_UNAME`, `SPOOF_CMDLINE_OR_BOOTCONFIG`, `HIDE_KSU_SUSFS_SYMBOLS`, `PRIORITY_UID_FILTER`, `ENABLE_LOG`), and in-tree NoMount v23 VFS redirection (`CONFIG_NOMOUNT=y`, `CONFIG_MODULES=y`)
-- **Unlocked Little-Core Frequency Range** — Removed `qcom,cpufreq-table-0` whitelist in `blair.dtsi` so `qcom-cpufreq-hw` exposes the full hardware OPP LUT (`qcom,cpufreq-table-1` intact), paired with a per-policy `schedutil` `1.25x` DVFS headroom LUT (quadratic taper below 15% util)
-- **Display, GPU & Touch Latency Tuning** — Pinned `msm_drm` IRQ to CPU 7 and `kgsl_3d0_irq` to CPU 6; elevated `goodix_gtx8` touch IRQ to `SCHED_FIFO` RT priority `55` with `50 us` touch-only PM-QoS DMA latency (`100 ms` idle / suspend release)
-- **Dual-Mode PPS Charging (`charge_mode`)** — Raised peak FCC to `13000 mA` (`6.5 A` input limit, `4472 mV` CV, `>100` cycle cap removed, `mi_thermald` early throttle bypassed in normal zone, `sc8551` hardware OVP/OCP & `48.0 C` cutoff intact); runtime switch at `/sys/module/pd_policy_manager/parameters/charge_mode`: `0` (default, `13/10/8/6A`, throttle `45.0 C`) or `1` (boost/cooler, `13/12/10/7A`, throttle `46.5 C`)
-- **Memory & Kernel Baseline** — Enabled `CONFIG_IO_URING=y`, `CONFIG_USERFAULTFD=y`, `CONFIG_HZ_300=y`, and Netfilter `TTL`/`HL` targets; disabled `WQ_POWER_EFFICIENT_DEFAULT`, `UBSAN`, `DEBUG_INFO`, `MEMCG`, and `VMAP_STACK` for VoltageOS `fscrypt`/`kshrinkd` stability
-- **Compiler Tuning** — Built with Clang `LLVM=1` `LLVM_IAS=1` (`CONFIG_THINLTO=y`) and `-march=armv8.2-a+lse -mtune=cortex-a55`
+```text
+╔═╗╔═╗╔═╗╔═╗╔═╗╔═╗╦  ╦    escapev@veux
+║╣ ╚═╗║  ╠═╣╠═╝║╣ ╚╗╔╝    ------------------------------------------------
+╚═╝╚═╝╚═╝╩ ╩╩  ╚═╝ ╚╝     Kernel    : Linux 5.4.302
+                          Device    : POCO X4 Pro / Redmi Note 11 Pro 5G
+ [ sm6375 // blair ]      Codename  : veux / peux (Snapdragon 695)
+                          Branches  : 17 | 17-susfs
+ ■  ■  ■  ■  ■  ■         Root      : KernelSU | SukiSU-Nova + SUSFS
+                          Toolchain : Clang 22.1.7 (LLVM=1 ThinLTO LSE)
+```
+
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="divider" />
+</p>
+
+<h3 align="center">Kernel Arsenal</h3>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/BORE_5.1.0-0d1117?style=for-the-badge&logo=linux&logoColor=FCC624" alt="BORE 5.1.0" />
+  <img src="https://img.shields.io/badge/Cambyses_%2B_CASS-0d1117?style=for-the-badge&logo=linux&logoColor=a78bfa" alt="Cambyses + CASS" />
+  <img src="https://img.shields.io/badge/SBalance_IRQ-0d1117?style=for-the-badge&logo=qualcomm&logoColor=4F8BFF" alt="SBalance IRQ" />
+  <img src="https://img.shields.io/badge/ADIOS_3.3.0_%2B_SSG-0d1117?style=for-the-badge&logo=linux&logoColor=38BDF8" alt="ADIOS 3.3.0 + SSG" />
+  <img src="https://img.shields.io/badge/TCP_BBRv3-0d1117?style=for-the-badge&logo=google&logoColor=4285F4" alt="TCP BBRv3" />
+  <img src="https://img.shields.io/badge/LZ4_1.10_NEON-0d1117?style=for-the-badge&logo=arm&logoColor=0091BD" alt="LZ4 1.10 NEON" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/KernelSU-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="KernelSU" />
+  <img src="https://img.shields.io/badge/SukiSU--Nova-0d1117?style=for-the-badge&logo=android&logoColor=a78bfa" alt="SukiSU-Nova" />
+  <img src="https://img.shields.io/badge/SUSFS_v2.4.0-0d1117?style=for-the-badge&logo=linux&logoColor=F43F5E" alt="SUSFS v2.4.0" />
+  <img src="https://img.shields.io/badge/NoMount_v23-0d1117?style=for-the-badge&logo=linux&logoColor=34D399" alt="NoMount v23" />
