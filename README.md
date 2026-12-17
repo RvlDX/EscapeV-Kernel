@@ -1,5 +1,5 @@
 <p align="center">
-  <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:4c1d95,100:8b5cf6&height=210&section=header&text=EscapeV-Kernel&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=35&desc=Linux%205.4.302%20%2F%2F%20veux%20%2F%20peux%20(sm6375)%20%2F%2F%20VoltageOS%2017&descAlignY=56&descSize=15" alt="EscapeV-Kernel Banner" />
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:4c1d95,100:8b5cf6&height=210&section=header&text=EscapeV-Kernel&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=35&desc=Linux%205.4.302%20%2F%2F%20veux%20%2F%20peux%20(sm6375)%20%2F%2F%20&descAlignY=56&descSize=15" alt="EscapeV-Kernel Banner" />
 </p>
 
 <p align="center">
