@@ -12,6 +12,7 @@
   <img src="https://img.shields.io/badge/Device-veux%20%2F%20peux-0d1117?style=for-the-badge&logo=xiaomi&logoColor=FF6900&labelColor=161b22" alt="veux / peux" />
   <img src="https://img.shields.io/badge/Clang-22.1.7%20ThinLTO-0d1117?style=for-the-badge&logo=llvm&logoColor=a78bfa&labelColor=161b22" alt="Clang 22.1.7 ThinLTO" />
   <img src="https://img.shields.io/badge/License-GPL--2.0-0d1117?style=for-the-badge&logo=gnu&logoColor=FFFFFF&labelColor=161b22" alt="GPL-2.0" />
+  <img src="https://komarev.com/ghpvc/?username=RvlDX-EscapeV-Kernel&label=REPO+VIEWS&color=8b5cf6&style=for-the-badge" alt="Views" />
 </p>
 
 <p align="center">
