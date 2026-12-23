@@ -1,0 +1,7 @@
+DTC_INCLUDE += $(srctree)/../sm6375-modules/qcom/opensource/synx-kernel
+
+include $(srctree)/$(src)/config/pineapple.mk
+
+always-y	:= $(dtbo-y) $(dtb-y)
+subdir-y	:= $(dts-dirs)
+clean-files	:= *.dtb *.dtbo

@@ -1,0 +1,15 @@
+DTC_INCLUDE += $(srctree)/../sm6375-modules/qcom/opensource/camera-kernel
+
+include $(srctree)/$(src)/config/pineapple.mk
+
+dtbo-$(CONFIG_ARCH_BLAIR)	+= blair-camera.dtbo
+ifeq ($(CONFIG_TARGET_PRODUCT_VEUX),y)
+dtbo-$(CONFIG_ARCH_BLAIR)	+= veux-camera-sensor.dtbo
+endif
+ifeq ($(CONFIG_TARGET_PRODUCT_GEMSTONE),y)
+dtbo-$(CONFIG_ARCH_BLAIR)	+= gemstone-camera-sensor.dtbo
+endif
+
+always-y	:= $(dtbo-y) $(dtb-y)
+subdir-y	:= $(dts-dirs)
+clean-files	:= *.dtb *.dtbo

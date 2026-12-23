@@ -1,0 +1,1008 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2026, The LineageOS Project
+ */
+
+#include <dt-bindings/clock/qcom,gcc-blair.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
+#include <dt-bindings/iio/qti_power_supply_iio.h>
+#include <dt-bindings/interconnect/qcom,blair.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/usb/pd.h>
+
+&{/aliases} {
+	i2c3 = "/soc/qcom,qupv3_1_geni_se@4cc0000/i2c@4c90000";
+	i2c4 = "/soc/qcom,qupv3_0_geni_se@4ac0000/i2c@4a80000";
+	i2c5 = "/soc/qcom,qupv3_1_geni_se@4cc0000/i2c@4c88000";
+};
+
+&pil_adsp_mem {
+	reg = <0x0 0x86700000 0x0 0x2c00000>;
+};
+
+&pil_cdsp_mem {
+	reg = <0x0 0x89300000 0x0 0x1e00000>;
+};
+
+&pil_video_mem {
+	reg = <0x0 0x9b800000 0x0 0x700000>;
+};
+
+&pil_ipa_fw_mem {
+	reg = <0x0 0x8b600000 0x0 0x10000>;
+};
+
+&pil_ipa_gsi_mem {
+	reg = <0x0 0x8b610000 0x0 0xa000>;
+};
+
+&pil_gpu_micro_code_mem {
+	reg = <0x0 0x8b61a000 0x0 0x2000>;
+};
+
+&qseecom_mem {
+	size = <0x0 0x1400000>;
+};
+
+&qseecom_ta_mem {
+	size = <0x0 0x1000000>;
+};
+
+&qcom {
+	pmsg-size = <0x100000>;
+	console-size = <0x100000>;
+};
+
+&{/soc/qcom,rmtfs_sharedmem@0} {
+	reg = <0x0 0x300000>;
+};
+
+&sdhc_2 {
+	cd-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+};
+
+&usb2_phy0 {
+	qcom,param-override-seq =
+		<0xc7 0x6c	/* override_x0 */
+		 0xcc 0x70	/* override_x1 */
+		 0x2e 0x74>;	/* override x2 */
+};
+
+&usb0 {
+	usb-role-switch;
+
+	port {
+		usb_port0: endpoint {
+			remote-endpoint = <&usb_port0_connector>;
+		};
+	};
+
+	dwc3@4e00000 {
+		dr_mode = "otg";
+	};
+};
+
+&qupv3_se8_i2c {
+	qcom,i2c-touch-active = "goodix,gt9896";
+
+	/delete-node/ focaltech@38;
+
+	goodix-gtx8@5d {
+		compatible = "goodix,gt9896";
+		reg = <0x5d>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <22 0x2800>;
+		goodix,reset-gpio = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+		goodix,irq-gpio = <&tlmm 22 0x2800>;
+		goodix,avdd-gpio = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		goodix,dvdd-gpio = <&tlmm 44 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "pmx_ts_active", "pmx_ts_suspend",
+				"pmx_ts_release";
+		pinctrl-0 = <&ts_active>;
+		pinctrl-1 = <&ts_int_suspend &ts_reset_suspend>;
+		pinctrl-2 = <&pmx_ts_release>;
+		goodix,irq-flags = <2>;
+		goodix,panel-max-x = <8640>;
+		goodix,panel-max-y = <19200>;
+		goodix,panel-max-w = <255>;
+		goodix,pen-enable;
+	};
+};
+
+&qupv3_se0_i2c {
+	status = "okay";
+
+	aw8624_haptic@5a {
+		compatible = "awinic,aw8624_haptic";
+		reg = <0x5a>;
+		reset-gpio = <&tlmm 2 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		vib_f0_pre = <0x802>;
+		vib_f0_cali_percen = <0x07>;
+		vib_cont_drv_lev = <0x6a>;
+		vib_cont_drv_lvl_ov = <0x9b>;
+		vib_cont_td = <0xf06c>;
+		vib_cont_zc_thr = <0x8f8>;
+		vib_cont_num_brk = <0x03>;
+		vib_f0_coeff = <0x104>;
+		vib_duration_time = <0x0f 0x3c 0x00 0x00 0x00>;
+		vib_brake_ram_config = <0x01 0x01 0x5a 0x3c 0x14 0x03 0x01 0x03 0x01 0x01 0x5a 0x3c 0x1e 0x05 0x01 0x03 0x00 0x00 0x32 0x28 0x19 0x00 0x05 0x03>;
+		vib_brake_cont_config = <0x01 0x01 0x5a 0x2a 0x14 0x05 0x02 0x02 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
+		vib_f0_trace_parameter = <0x09 0x05 0x01 0x0f>;
+		vib_bemf_config = <0x00 0x08 0x03 0xf8>;
+		vib_sw_brake = <0x2c>;
+		vib_wavseq = <0x00 0x01 0x01 0x02 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
+		vib_wavloop = <0x00 0x06 0x01 0x0f 0x00 0x00 0x00 0x00 0x00 0x00>;
+		vib_td_brake = <0xa6e0 0xa6e0 0xa6e0>;
+		vib_tset = <0x11>;
+		vib_func_parameter1 = <0x01>;
+		vib_gain_flag = <0x01>;
+		vib_r_spare = <0x68>;
+		vib_bstdbg = <0x30 0xeb 0xd4 0x00 0x00 0x00>;
+		vib_effect_id_boundary = <0x0a>;
+		vib_effect_max = <0x209>;
+		vib_rtp_time = <0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x1e 0x28 0x32 0x3c 0x46 0x50 0x5a 0x64 0x6e 0x78 0x82 0x8c 0x96 0xa0 0xaa 0xb4 0xbe 0xc8 0xd2 0xdc 0xe6 0xf0 0xfa 0x104 0x10e 0x118 0x122 0x12c 0x136 0x140 0x14a 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14 0x14>;
+		pinctrl-names = "aw8624_reset_reset", "aw8624_reset_active", "aw8624_interrupt_active";
+		pinctrl-0 = <&aw8624_gpio_reset_low>;
+		pinctrl-1 = <&aw8624_gpio_reset_high>;
+		pinctrl-2 = <&aw8624_gpio_int>;
+
+
+		wf_0 {
+			qcom,effect-id = <0x00>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_1 {
+			qcom,effect-id = <0x01>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [7e 3e];
+			qcom,wf-brake-pattern = <0x3010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_2 {
+			qcom,effect-id = <0x02>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [7e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_3 {
+			qcom,effect-id = <0x03>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_4 {
+			qcom,effect-id = <0x04>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x6d60>;
+		};
+
+
+		wf_5 {
+			qcom,effect-id = <0x05>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [7e 7e 7e];
+			qcom,wf-brake-pattern = <0x3030100>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_6 {
+			qcom,effect-id = <0x06>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_7 {
+			qcom,effect-id = <0x07>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_8 {
+			qcom,effect-id = <0x08>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+
+
+		wf_9 {
+			qcom,effect-id = <0x09>;
+			qcom,wf-vmax-mv = <0xe10>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = <0x2010000>;
+			qcom,wf-play-rate-us = <0x4e20>;
+		};
+	};
+
+	bq27z561: bq27z561@55 {
+		compatible = "ti,bq27z561";
+		reg = <0x55>;
+	};
+
+	sc8551_slave: sc8551-charger@66 {
+		compatible = "sc,sc8551-slave";
+		reg = <0x66>;
+		#io-channel-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <38 IRQ_TYPE_NONE>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sc8551_int2_default>;
+		sc,sc8551,bat-therm-disable = <0>;
+		sc,sc8551,bus-therm-disable = <0>;
+		sc,sc8551,bat-ovp-threshold = <4575>;
+		sc,sc8551,bat-ovp-alarm-threshold = <4400>;
+		sc,sc8551,bat-ocp-threshold = <8000>;
+		sc,sc8551,bat-ocp-alarm-threshold = <7500>;
+		sc,sc8551,bus-ovp-threshold = <12000>;
+		sc,sc8551,bus-ovp-alarm-threshold = <11000>;
+		sc,sc8551,bus-ocp-threshold = <3750>;
+		sc,sc8551,bus-ocp-alarm-threshold = <3500>;
+		sc,sc8551,bat-ucp-alarm-threshold = <2000>;
+		sc,sc8551,bat-therm-threshold = <0x15>;
+		sc,sc8551,bus-therm-threshold = <0x15>;
+		sc,sc8551,die-therm-threshold = <125>;
+		sc,sc8551,ac-ovp-threshold = <13>;
+		sc,sc8551,sense-resistor-mohm = <5>;
+	};
+
+	ln8000_slave: ln8000-charger@51 {
+		compatible = "lionsemi,ln8000_2";
+		reg = <0x51>;
+		#io-channel-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <38 IRQ_TYPE_NONE>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ln8000_int2_default>;
+		ln8000_charger,bat-therm-disable = <0>;
+		ln8000_charger,bus-therm-disable = <0>;
+		ln8000_charger,bat-ovp-threshold = <4575>;
+		ln8000_charger,bat-ovp-alarm-threshold = <4400>;
+		ln8000_charger,bat-ocp-threshold = <8000>;
+		ln8000_charger,bat-ocp-alarm-threshold = <7500>;
+		ln8000_charger,bus-ovp-threshold = <12800>;
+		ln8000_charger,bus-ovp-alarm-threshold = <11000>;
+		ln8000_charger,bus-ocp-threshold = <3750>;
+		ln8000_charger,bus-ocp-alarm-threshold = <3500>;
+		ln8000_charger,bat-ucp-alarm-threshold = <2000>;
+		ln8000_charger,bat-therm-threshold = <0x15>;
+		ln8000_charger,bus-therm-threshold = <0x15>;
+		ln8000_charger,die-therm-threshold = <125>;
+		ln8000_charger,ac-ovp-threshold = <13>;
+		ln8000_charger,sense-resistor-mohm = <5>;
+		ln8000_charger,tdie-prot-disable;
+		ln8000_charger,tbus-mon-disable;
+		ln8000_charger,tbat-mon-disable;
+		ln8000_charger,iin-reg-disable;
+		ln8000_charger,tdie-reg-disable;
+		ln8000_charger,vbat-reg-disable;
+		ln8000_charger,revcurr-prot-disable;
+	};
+};
+
+&qupv3_se10_i2c {
+	/delete-node/ awinic@64;
+
+	bq25890: bq25890@6a {
+		compatible = "ti,bq25890";
+		reg = <0x6a>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <99 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bq25890_int_default>;
+		ti,battery-regulation-voltage = <4450000>;
+		ti,charge-current = <3000000>;
+		ti,termination-current = <256000>;
+		ti,precharge-current = <128000>;
+		ti,minimum-sys-voltage = <3500000>;
+		ti,boost-voltage = <5300000>;
+		ti,boost-max-current = <2100000>;
+		linux,skip-reset;
+		power-supplies = <&rt1711h>;
+
+		usb_otg_vbus: usb-otg-vbus {
+			regulator-name = "usb_otg_vbus";
+		};
+	};
+
+	sc8551_master: sc8551-charger@66 {
+		compatible = "sc,sc8551-master";
+		reg = <0x66>;
+		#io-channel-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_NONE>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sc8551_int_default>;
+		sc,sc8551,bat-therm-disable = <0>;
+		sc,sc8551,bus-therm-disable = <0>;
+		sc,sc8551,bat-ovp-threshold = <4575>;
+		sc,sc8551,bat-ovp-alarm-threshold = <4400>;
+		sc,sc8551,bat-ocp-threshold = <8000>;
+		sc,sc8551,bat-ocp-alarm-threshold = <7500>;
+		sc,sc8551,bus-ovp-threshold = <12000>;
+		sc,sc8551,bus-ovp-alarm-threshold = <11000>;
+		sc,sc8551,bus-ocp-threshold = <3750>;
+		sc,sc8551,bus-ocp-alarm-threshold = <3500>;
+		sc,sc8551,bat-ucp-alarm-threshold = <2000>;
+		sc,sc8551,bat-therm-threshold = <0x15>;
+		sc,sc8551,bus-therm-threshold = <0x15>;
+		sc,sc8551,die-therm-threshold = <125>;
+		sc,sc8551,ac-ovp-threshold = <13>;
+		sc,sc8551,sense-resistor-mohm = <5>;
+	};
+
+	ln8000_master: ln8000-charger@51 {
+		compatible = "lionsemi,ln8000";
+		reg = <0x51>;
+		#io-channel-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_NONE>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ln8000_int_default>;
+		ln8000_charger,bat-therm-disable = <0>;
+		ln8000_charger,bus-therm-disable = <0>;
+		ln8000_charger,bat-ovp-threshold = <4575>;
+		ln8000_charger,bat-ovp-alarm-threshold = <4400>;
+		ln8000_charger,bat-ocp-threshold = <8000>;
+		ln8000_charger,bat-ocp-alarm-threshold = <7500>;
+		ln8000_charger,bus-ovp-threshold = <12800>;
+		ln8000_charger,bus-ovp-alarm-threshold = <11000>;
+		ln8000_charger,bus-ocp-threshold = <3750>;
+		ln8000_charger,bus-ocp-alarm-threshold = <3500>;
+		ln8000_charger,bat-ucp-alarm-threshold = <2000>;
+		ln8000_charger,bat-therm-threshold = <0x15>;
+		ln8000_charger,bus-therm-threshold = <0x15>;
+		ln8000_charger,die-therm-threshold = <125>;
+		ln8000_charger,ac-ovp-threshold = <13>;
+		ln8000_charger,sense-resistor-mohm = <5>;
+		ln8000_charger,tdie-prot-disable;
+		ln8000_charger,tbus-mon-disable;
+		ln8000_charger,tbat-mon-disable;
+		ln8000_charger,iin-reg-disable;
+		ln8000_charger,tdie-reg-disable;
+		ln8000_charger,vbat-reg-disable;
+		ln8000_charger,revcurr-prot-disable;
+	};
+
+	rt1711h: rt1711h@4e {
+		compatible = "richtek,rt1711h";
+		reg = <0x4e>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <100 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rt1711h_int_n>;
+		vbus-supply = <&otg_vbus>;
+		post-init-providers = <&otg_vbus>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_USB_COMM)>;
+			sink-pdos = <PDO_FIXED(5000, 3000, 0)
+				     PDO_FIXED(9000, 2000, 0)
+				     PDO_PPS_APDO(3300, 11000, 6100)>;
+			op-sink-microwatt = <2500000>;
+
+			port {
+				usb_port0_connector: endpoint {
+					remote-endpoint = <&usb_port0>;
+				};
+			};
+		};
+	};
+
+	nq@28 {
+		compatible = "qcom,sn-nci";
+		reg = <0x28>;
+		qcom,sn-irq = <&tlmm 9 0x00>;
+		qcom,sn-ven = <&tlmm 6 0x00>;
+		qcom,sn-pnven = <&tlmm 86 0x00>;
+		qcom,sn-firm = <&tlmm 8 0x00>;
+		qcom,sn-clkreq = <&tlmm 7 0x00>;
+		qcom,sn-vdd-1p8-supply = <&L9A>;
+		qcom,sn-vdd-1p8-voltage = <1800000 1800000>;
+		qcom,sn-vdd-1p8-current = <157000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <9 0>;
+		interrupt-names = "nfc_irq";
+		pinctrl-names = "nfc_active", "nfc_suspend";
+		pinctrl-0 = <&nfc_int_active &nfc_enable_active &nfc_clk_req_active>;
+		pinctrl-1 = <&nfc_int_suspend &nfc_enable_suspend &nfc_clk_req_suspend>;
+	};
+};
+
+&qupv3_1 {
+	qupv3_se7_spi: spi@4c84000 {
+		compatible = "qcom,spi-geni";
+		reg = <0x4c84000 0x4000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg-names = "se_phys";
+		interrupts = <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "se-clk";
+		clocks = <&gcc GCC_QUPV3_WRAP1_S1_CLK>;
+		interconnect-names = "qup-core", "qup-config", "qup-memory";
+		interconnects =
+		<&clk_virt MASTER_QUP_CORE_1 &clk_virt SLAVE_QUP_CORE_1>,
+		<&bimc MASTER_AMPSS_M0 &config_noc SLAVE_QUP_1>,
+		<&system_noc MASTER_QUP_1 &bimc  SLAVE_EBI>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&qupv3_se7_spi_active>;
+		pinctrl-1 = <&qupv3_se7_spi_sleep>;
+		dmas = <&gpi_dma1 0 1 1 64 0>,
+			<&gpi_dma1 1 1 1 64 0>;
+		dma-names = "tx", "rx";
+		spi-max-frequency = <50000000>;
+		status = "ok";
+
+		irled@0 {
+			compatible = "ir-spi-led";
+			reg = <0>;
+			spi-max-frequency = <19200000>;
+		};
+	};
+};
+
+&soc {
+	otg_vbus: regulator-otg-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "otg_vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&tlmm 98 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&usb_otg_vbus>;
+	};
+
+	qcom_cp_manager {
+		compatible = "xiaomi,veux-cp-manager";
+		tcpc = <&rt1711h>;
+		main-charger = <&bq25890>;
+		fuel-gauge = <&bq27z561>;
+
+		charge-pumps {
+			io-channels = <&sc8551_master PSY_IIO_PRESENT>,
+				      <&sc8551_master PSY_IIO_CHARGING_ENABLED>,
+				      <&sc8551_master PSY_IIO_SC_BATTERY_VOLTAGE>,
+				      <&sc8551_master PSY_IIO_SC_BUS_VOLTAGE>,
+				      <&sc8551_master PSY_IIO_SC_BUS_CURRENT>,
+				      <&sc8551_master PSY_IIO_SC_ALARM_STATUS>,
+				      <&sc8551_master PSY_IIO_SC_FAULT_STATUS>,
+				      <&sc8551_master PSY_IIO_SC_VBUS_ERROR_STATUS>,
+				      <&sc8551_slave PSY_IIO_PRESENT>,
+				      <&sc8551_slave PSY_IIO_CHARGING_ENABLED>,
+				      <&sc8551_slave PSY_IIO_SC_BATTERY_VOLTAGE>,
+				      <&sc8551_slave PSY_IIO_SC_BUS_VOLTAGE>,
+				      <&sc8551_slave PSY_IIO_SC_BUS_CURRENT>,
+				      <&sc8551_slave PSY_IIO_SC_ALARM_STATUS>,
+				      <&sc8551_slave PSY_IIO_SC_FAULT_STATUS>,
+				      <&sc8551_slave PSY_IIO_SC_VBUS_ERROR_STATUS>,
+				      <&ln8000_master PSY_IIO_PRESENT>,
+				      <&ln8000_master PSY_IIO_CHARGING_ENABLED>,
+				      <&ln8000_master PSY_IIO_SC_BATTERY_VOLTAGE>,
+				      <&ln8000_master PSY_IIO_SC_BUS_VOLTAGE>,
+				      <&ln8000_master PSY_IIO_SC_BUS_CURRENT>,
+				      <&ln8000_master PSY_IIO_SC_ALARM_STATUS>,
+				      <&ln8000_master PSY_IIO_SC_FAULT_STATUS>,
+				      <&ln8000_master PSY_IIO_SC_VBUS_ERROR_STATUS>,
+				      <&ln8000_slave PSY_IIO_PRESENT>,
+				      <&ln8000_slave PSY_IIO_CHARGING_ENABLED>,
+				      <&ln8000_slave PSY_IIO_SC_BATTERY_VOLTAGE>,
+				      <&ln8000_slave PSY_IIO_SC_BUS_VOLTAGE>,
+				      <&ln8000_slave PSY_IIO_SC_BUS_CURRENT>,
+				      <&ln8000_slave PSY_IIO_SC_ALARM_STATUS>,
+				      <&ln8000_slave PSY_IIO_SC_FAULT_STATUS>,
+				      <&ln8000_slave PSY_IIO_SC_VBUS_ERROR_STATUS>;
+			io-channel-names = "present",
+					   "charging_enabled",
+					   "sc_battery_voltage",
+					   "sc_bus_voltage",
+					   "sc_bus_current",
+					   "sc_alarm_status",
+					   "sc_fault_status",
+					   "sc_vbus_error_status",
+					   "present_slave",
+					   "charging_enabled_slave",
+					   "sc_battery_voltage_slave",
+					   "sc_bus_voltage_slave",
+					   "sc_bus_current_slave",
+					   "sc_alarm_status_slave",
+					   "sc_fault_status_slave",
+					   "sc_vbus_error_status_slave",
+					   "ln_present",
+					   "ln_charging_enabled",
+					   "ln_battery_voltage",
+					   "ln_bus_voltage",
+					   "ln_bus_current",
+					   "ln_alarm_status",
+					   "ln_fault_status",
+					   "ln_vbus_error_status",
+					   "ln_present_slave",
+					   "ln_charging_enabled_slave",
+					   "ln_battery_voltage_slave",
+					   "ln_bus_voltage_slave",
+					   "ln_bus_current_slave",
+					   "ln_alarm_status_slave",
+					   "ln_fault_status_slave",
+					   "ln_vbus_error_status_slave";
+		};
+	};
+
+	fpc1020 {
+		compatible = "fpc,fpc1020";
+		interrupt-parent = <&tlmm>;
+		interrupts = <17 IRQ_TYPE_NONE>;
+		fpc,gpio_rst = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		fpc,gpio_irq = <&tlmm 17 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "fpc1020_reset_reset", "fpc1020_reset_active", "fpc1020_irq_active";
+		pinctrl-0 = <&msm_gpio_18>;
+		pinctrl-1 = <&msm_gpio_18_output_high>;
+		pinctrl-2 = <&msm_gpio_17>;
+		status = "ok";
+	};
+
+	goodix_fp {
+		compatible = "goodix,fingerprint";
+		interrupt-parent = <&tlmm>;
+		interrupts = <17 IRQ_TYPE_EDGE_RISING>;
+		fp-gpio-irq = <&tlmm 17 GPIO_ACTIVE_HIGH>;
+		fp-gpio-reset = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		power_enable = <&tlmm 102 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+
+	silead_fp {
+		compatible = "sil,silead_fp";
+		qcom,qup-id = <3>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <17 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 17 GPIO_ACTIVE_HIGH>;
+		rst-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		avdd-gpios = <&tlmm 102 GPIO_ACTIVE_HIGH>;
+		status = "ok";
+	};
+};
+
+&tlmm {
+	aw8624_gpio_int: aw8624_gpio_int {
+		mux {
+			pins = "gpio3";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio3";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	aw8624_gpio_reset_high: aw8624_gpio_reset_high {
+		mux {
+			pins = "gpio2";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	aw8624_gpio_reset_low: aw8624_gpio_reset_low {
+		mux {
+			pins = "gpio2";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	bq25890_int_default: bq25890_int_default {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio99";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	ln8000_int_default: ln8000_int_default {
+		mux {
+			pins = "gpio87";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio87";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	ln8000_int2_default: ln8000_int2_default {
+		mux {
+			pins = "gpio38";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio38";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	msm_gpio_17: msm_gpio_17 {
+		mux {
+			pins = "gpio17";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio17";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	msm_gpio_18: msm_gpio_18 {
+		mux {
+			pins = "gpio18";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio18";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	msm_gpio_18_output_high: msm_gpio_18_output_high {
+		mux {
+			pins = "gpio18";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio18";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	rt1711h_int_n: rt1711h_int_n {
+		mux {
+			pins = "gpio100";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio100";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	sc8551_int_default: sc8551_int_default {
+		mux {
+			pins = "gpio87";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio87";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	sc8551_int2_default: sc8551_int2_default {
+		mux {
+			pins = "gpio38";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio38";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	nfc {
+		nfc_int_active: nfc_int_active {
+			mux {
+				pins = "gpio9";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio9";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+
+		nfc_int_suspend: nfc_int_suspend {
+			mux {
+				pins = "gpio9";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio9";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+
+		nfc_enable_active: nfc_enable_active {
+			mux {
+				pins = "gpio6", "gpio8", "gpio7";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio6", "gpio8", "gpio7";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+
+		nfc_enable_suspend: nfc_enable_suspend {
+			mux {
+				pins = "gpio6", "gpio8", "gpio7";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio6", "gpio8", "gpio7";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+
+		nfc_clk_req_active: nfc_clk_req_active {
+			mux {
+				pins = "gpio7";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio7";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+
+		nfc_clk_req_suspend: nfc_clk_req_suspend {
+			mux {
+				pins = "gpio7";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio7";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+	};
+
+	qupv3_se7_spi_active: qupv3_se7_spi_active {
+		mux {
+			pins = "gpio27", "gpio28";
+			function = "qup11_f1";
+		};
+
+		config {
+			pins = "gpio27", "gpio28";
+			drive-strength = <6>;
+			bias-disable;
+		};
+	};
+
+	qupv3_se7_spi_sleep: qupv3_se7_spi_sleep {
+		mux {
+			pins = "gpio27", "gpio28";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio27", "gpio28";
+			drive-strength = <6>;
+			bias-disable;
+		};
+	};
+};
+
+&qupv3_se0_i2c_active {
+	config {
+		input-enable;
+	};
+};
+
+&qupv3_se0_i2c_sleep {
+	config {
+		input-enable;
+	};
+};
+
+&qupv3_se8_i2c_active {
+	config {
+		drive-strength = <8>;
+	};
+};
+
+&pmk8350_vadc {
+	pmk8350_main_therm {
+		reg = <PMK8350_ADC7_AMUX_THM4_100K_PU>;
+		label = "pmk8350_main_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+	};
+
+	pmk8350_slave_therm {
+		reg = <PMK8350_ADC7_AMUX_THM2_100K_PU>;
+		label = "pmk8350_slave_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+	};
+};
+
+&pmk8350_adc_tm {
+	io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>,
+		      <&pmk8350_vadc PMK8350_ADC7_AMUX_THM2_100K_PU>,
+		      <&pmk8350_vadc PMK8350_ADC7_AMUX_THM4_100K_PU>;
+
+	charge_main {
+		reg = <1>;
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	charge_slave {
+		reg = <2>;
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&thermal_zones {
+	/* PM6125 GPIO2 reads ~95 C at idle, no thermal config uses it */
+	rear-cam-therm {
+		status = "disabled";
+	};
+
+	/* mi_thermald reads the stock -usr zone names */
+	sdm-skin-therm {
+		status = "disabled";
+	};
+
+	pa-therm0 {
+		status = "disabled";
+	};
+
+	xo-therm {
+		status = "disabled";
+	};
+
+	sdm-skin-therm-usr {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pm6125_adc_tm_iio 0>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	pa-therm0-usr {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pm6125_adc_tm 1>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	xo-therm-usr {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pmk8350_adc_tm 0>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	charge-main-usr {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pmk8350_adc_tm 1>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	charge-slave-usr {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pmk8350_adc_tm 2>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+};

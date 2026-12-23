@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2026, The LineageOS Project
+ */
+
+#include "blair-sde-display.dtsi"
+#include "dsi-panel-k6s-38-0c-0a-fhdp-dsc-video.dtsi"
+
+&pmr735a_gpios {
+	pmx_sde: pmx_sde {
+		sde_dsi_default: sde_dsi_default {
+			pins = "gpio2";
+			function = "func1";
+			qcom,drive-strength = <2>;
+			power-source = <1>;
+			bias-disable;
+			output-low;
+		};
+	};
+};
+
+&soc {
+	display_panel_avdd: display_gpio_regulator@1 {
+		compatible = "qti-regulator-fixed";
+		regulator-name = "display_panel_avdd";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-enable-ramp-delay = <233>;
+		regulator-boot-on;
+		proxy-supply = <&display_panel_avdd>;
+		qcom,proxy-consumer-enable;
+		pinctrl-names = "default";
+		pinctrl-0 = <&display_panel_avdd_default>;
+	};
+
+	display_panel_ibb: display_panel_ibb_stub {
+		compatible = "qcom,stub-regulator";
+		regulator-name = "display_panel_ibb";
+		regulator-min-microvolt = <4600000>;
+		regulator-max-microvolt = <6000000>;
+	};
+
+	dsi_panel_pwr_supply_avdd: dsi_panel_pwr_supply_avdd {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vddio";
+			qcom,supply-min-voltage = <1876000>;
+			qcom,supply-max-voltage = <1876000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <80>;
+			qcom,supply-post-on-sleep = <20>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "avdd";
+			qcom,supply-min-voltage = <3000000>;
+			qcom,supply-max-voltage = <3000000>;
+			qcom,supply-enable-load = <857000>;
+			qcom,supply-disable-load = <0>;
+			qcom,supply-post-on-sleep = <0>;
+		};
+
+		qcom,panel-supply-entry@2 {
+			reg = <2>;
+			qcom,supply-name = "ibb";
+			qcom,supply-min-voltage = <4600000>;
+			qcom,supply-max-voltage = <6000000>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+			qcom,supply-post-on-sleep = <20>;
+		};
+	};
+};
+
+&sde_dsi {
+	pinctrl-names = "panel_active", "panel_suspend";
+	pinctrl-0 = <&sde_te_active &sde_dsi_default>;
+	pinctrl-1 = <&sde_te_suspend>;
+
+	qcom,platform-te-gpio = <&tlmm 23 0>;
+	qcom,panel-te-source = <0>;
+
+	vddio-supply = <&L13A>;
+	vdd-supply = <&L8A>;
+	avdd-supply = <&display_panel_avdd>;
+	ibb-supply = <&display_panel_ibb>;
+
+	qcom,dsi-default-panel = <&dsi_k6s_38_0c_0a_fhd_dsc_video>;
+};
+
+&thermal_screen {
+	panel = <&dsi_k6s_38_0c_0a_fhd_dsc_video>;
+};
+
+&charger_screen {
+	panel = <&dsi_k6s_38_0c_0a_fhd_dsc_video>;
+};
+
+&qupv3_se8_i2c {
+	goodix-gtx8@5d {
+		panel = <&dsi_k6s_38_0c_0a_fhd_dsc_video>;
+	};
+};
+
+/* Offline rotator reads its status with its power domain off and panics */
+&mdss_rotator {
+	status = "disabled";
+};

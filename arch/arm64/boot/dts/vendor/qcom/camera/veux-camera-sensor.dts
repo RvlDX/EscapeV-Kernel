@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2026, The LineageOS Project
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include "veux-camera-sensor.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. VEUX QRD NOPMI";
+	compatible = "qcom,blair-qrd", "qcom,blair", "qcom,qrd";
+	qcom,msm-id = <507 0x10000>;
+	qcom,board-id = <0x1000B 0>;
+};
