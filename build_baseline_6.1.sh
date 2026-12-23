@@ -210,7 +210,7 @@ log_ok "Defconfig terverifikasi."
 
 # --- Step 3: Build Image, DTBs, and In-Tree Modules ---------------------------
 log_info "Membangun Image, dtbs, dan in-tree modules..."
-make "${MAKE_ARGS[@]}" -j"$JOBS" KCFLAGS="-Wno-error" Image dtbs modules
+make "${MAKE_ARGS[@]}" -j"$JOBS" KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
 
 IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image"
 [[ -f "$IMAGE_PATH" ]] || { log_error "Build gagal: $IMAGE_PATH tidak ditemukan."; exit 1; }
@@ -245,25 +245,42 @@ if [[ "$BUILD_OOT_MODULES" == "1" && -d "$MODULES_DIR" ]]; then
             OOT_SKIPPED=$((OOT_SKIPPED + 1))
             continue
         fi
+        MOD_FLAGS=()
+        case "$rel_mod" in
+            "qcom/opensource/display-drivers/msm")
+                MOD_FLAGS+=(DISPLAY_ROOT="$MODULES_DIR/qcom/opensource/display-drivers" CONFIG_DRM_MSM=m)
+                ;;
+            "qcom/opensource/graphics-kernel")
+                MOD_FLAGS+=(CONFIG_QCOM_KGSL=m BOARD_PLATFORM=blair MODNAME=msm_kgsl KGSL_PATH="$MODULES_DIR/qcom/opensource/graphics-kernel")
+                ;;
+            "qcom/opensource/touch-drivers")
+                MOD_FLAGS+=(TOUCH_ROOT="$MODULES_DIR/qcom/opensource/touch-drivers" MODNAME=touch_dlkm)
+                ;;
+        esac
         log_info "Building OOT module: $rel_mod"
-        make "${MAKE_ARGS[@]}" -j"$JOBS" \
+        if make "${MAKE_ARGS[@]}" -j"$JOBS" \
             KERNEL_SRC="$KERNEL_DIR" \
             M="$MOD_PATH" \
             KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
             KCFLAGS="-Wno-error" \
-            modules
-        make "${MAKE_ARGS[@]}" \
-            KERNEL_SRC="$KERNEL_DIR" \
-            M="$MOD_PATH" \
-            KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
-            INSTALL_MOD_PATH="$MOD_STAGING_DIR" \
-            INSTALL_MOD_STRIP=1 \
-            modules_install
-
-        if [[ -f "$MOD_PATH/Module.symvers" ]]; then
-            EXTRA_SYMVERS="${EXTRA_SYMVERS:+$EXTRA_SYMVERS }$MOD_PATH/Module.symvers"
+            "${MOD_FLAGS[@]}" \
+            modules; then
+            make "${MAKE_ARGS[@]}" \
+                KERNEL_SRC="$KERNEL_DIR" \
+                M="$MOD_PATH" \
+                KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
+                "${MOD_FLAGS[@]}" \
+                INSTALL_MOD_PATH="$MOD_STAGING_DIR" \
+                INSTALL_MOD_STRIP=1 \
+                modules_install
+            if [[ -f "$MOD_PATH/Module.symvers" ]]; then
+                EXTRA_SYMVERS="${EXTRA_SYMVERS:+$EXTRA_SYMVERS }$MOD_PATH/Module.symvers"
+            fi
+            OOT_BUILT=$((OOT_BUILT + 1))
+        else
+            log_warn "OOT module gagal dibangun (dilewati): $rel_mod"
+            OOT_SKIPPED=$((OOT_SKIPPED + 1))
         fi
-        OOT_BUILT=$((OOT_BUILT + 1))
     done
     log_ok "Out-of-tree modules selesai: $OOT_BUILT dibangun, $OOT_SKIPPED dilewati."
 elif [[ "$BUILD_OOT_MODULES" == "1" ]]; then
