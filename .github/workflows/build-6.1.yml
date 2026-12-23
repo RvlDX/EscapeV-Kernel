@@ -81,7 +81,7 @@ jobs:
           DT_BRANCH: ${{ inputs.devicetrees_branch || 'lineage-24.0' }}
           MOD_REPO: ${{ inputs.modules_repo || 'Onefac/android_kernel_xiaomi_sm6375-modules' }}
           MOD_BRANCH: ${{ inputs.modules_branch || 'lineage-24.0' }}
-          BUILD_OOT: ${{ inputs.build_oot_modules != false && '1' || '0' }}
+          BUILD_OOT: ${{ (github.event_name != 'workflow_dispatch' || inputs.build_oot_modules) && '1' || '0' }}
         run: |
           set -euo pipefail
           rm -rf "$GITHUB_WORKSPACE/../sm6375-devicetrees" "$GITHUB_WORKSPACE/../sm6375-modules" "$GITHUB_WORKSPACE/../device_veux"
@@ -141,6 +141,7 @@ jobs:
           if [ -d "$PWD/../sm6375-modules" ]; then
             find "$PWD/../sm6375-modules" -type f -path '*/dt-bindings/*.h' -exec cp -vf {} include/dt-bindings/ \;
           fi
+          test -f include/dt-bindings/msm-camera.h
 
       - name: Configure baseline defconfig (Opsi A)
         env:
@@ -203,7 +204,7 @@ jobs:
           make O=out INSTALL_MOD_PATH=out/modules_staging INSTALL_MOD_STRIP=1 modules_install
 
       - name: Build Onefac out-of-tree modules (26 modules)
-        if: ${{ inputs.build_oot_modules != false }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_oot_modules }}
         run: |
           set -euo pipefail
           export CC=clang LLVM=1 LLVM_IAS=1
