@@ -134,12 +134,15 @@ jobs:
           echo "$(dirname "$CLANG_BIN")" >> "$GITHUB_PATH"
           "$CLANG_BIN" --version
 
-      - name: Link sm6375-devicetrees into arch/arm64/boot/dts/vendor
+      - name: Link sm6375-devicetrees & stage OOT dt-bindings headers
         run: |
           set -euo pipefail
           rm -rf arch/arm64/boot/dts/vendor
           ln -s "$PWD/../sm6375-devicetrees" arch/arm64/boot/dts/vendor
           ls -la arch/arm64/boot/dts/vendor/qcom/Makefile
+          if [ -d "$PWD/../sm6375-modules" ]; then
+            find "$PWD/../sm6375-modules" -type f -path '*/dt-bindings/*.h' -exec cp -vf {} include/dt-bindings/ \;
+          fi
 
       - name: Configure baseline defconfig (Opsi A)
         env:

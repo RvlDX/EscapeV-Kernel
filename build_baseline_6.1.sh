@@ -142,6 +142,14 @@ else
     log_warn "DT_DIR ($DT_DIR) tidak ditemukan; memakai dts/vendor bawaan repo (tanpa overlay veux-sm6375)."
 fi
 
+# Stage OOT dt-bindings headers (e.g. msm-camera.h, ipclite-signals.h) for dtbs build
+if [[ -d "$MODULES_DIR" ]]; then
+    while IFS= read -r -d '' hdr; do
+        cp -f "$hdr" "$KERNEL_DIR/include/dt-bindings/"
+    done < <(find "$MODULES_DIR" -type f -path '*/dt-bindings/*.h' -print0)
+    log_ok "Header dt-bindings dari sm6375-modules disalin ke include/dt-bindings/."
+fi
+
 MAKE_ARGS=(
     -C "$KERNEL_DIR"
     O="$OUT_DIR"
