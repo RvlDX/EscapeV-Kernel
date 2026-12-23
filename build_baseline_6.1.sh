@@ -294,7 +294,7 @@ MISMATCH_COUNT=0
 
 while IFS= read -r -d '' ko; do
     KO_COUNT=$((KO_COUNT + 1))
-    VERMAGIC="$(modinfo -F vermagic "$ko" 2>/dev/null || true)"
+    VERMAGIC="$(/usr/sbin/modinfo -F vermagic "$ko" 2>/dev/null || modinfo -F vermagic "$ko" 2>/dev/null || strings "$ko" | grep -m1 "^vermagic=" | cut -d= -f2- || true)"
     if [[ "$VERMAGIC" != "$KERNEL_RELEASE "* ]]; then
         log_error "Vermagic tidak cocok pada $ko -> '$VERMAGIC' (harapan prefix: '$KERNEL_RELEASE ')"
         MISMATCH_COUNT=$((MISMATCH_COUNT + 1))
