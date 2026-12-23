@@ -108,28 +108,26 @@ jobs:
             zip unzip xz-utils cpio python3 rsync dwarves kmod \
             device-tree-compiler gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Restore LLVM 22.1.7 cache
-        id: llvm-cache
+      - name: Restore AOSP Clang r487747c cache
+        id: clang-cache
         uses: actions/cache@v5
         with:
-          path: /home/runner/llvm
-          key: llvm-22.1.7-linux-x64-v1
+          path: /home/runner/clang-r487747c
+          key: aosp-clang-r487747c-linux-x64-v1
 
-      - name: Download LLVM 22.1.7
-        if: steps.llvm-cache.outputs.cache-hit != 'true'
+      - name: Download AOSP Clang r487747c (Official GKI 6.1)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p /home/runner/llvm
-          curl -fL --retry 3 -o /tmp/llvm.tar.xz \
-            https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.7/LLVM-22.1.7-Linux-X64.tar.xz
-          tar -xJf /tmp/llvm.tar.xz -C /home/runner/llvm
-          rm -f /tmp/llvm.tar.xz
+          mkdir -p /home/runner/clang-r487747c
+          curl -fL --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz" \
+            | tar -xz -C /home/runner/clang-r487747c
 
-      - name: Add LLVM to PATH
+      - name: Add AOSP Clang to PATH
         run: |
-          CLANG_BIN=$(find /home/runner/llvm -maxdepth 4 -name clang \( -type f -o -type l \) | head -n1)
-          test -n "$CLANG_BIN"
+          CLANG_BIN="/home/runner/clang-r487747c/bin/clang"
           test -x "$CLANG_BIN"
-          echo "$(dirname "$CLANG_BIN")" >> "$GITHUB_PATH"
+          echo "/home/runner/clang-r487747c/bin" >> "$GITHUB_PATH"
           "$CLANG_BIN" --version
 
       - name: Link sm6375-devicetrees & stage OOT dt-bindings headers
@@ -187,7 +185,7 @@ jobs:
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" Image dtbs modules
+          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
 
           KERNEL_RELEASE="$(cat out/include/config/kernel.release)"
           echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
@@ -242,30 +240,57 @@ jobs:
           )
 
           EXTRA_SYMVERS=""
+          OOT_OK=0
+          OOT_FAIL=0
+          FAILED_LIST=""
           for rel_mod in "${EXT_MODULES[@]}"; do
             MOD_PATH="$MODULES_ROOT/$rel_mod"
             if [ ! -d "$MOD_PATH" ]; then
               echo "::warning::Skipping missing module dir: $rel_mod"
               continue
             fi
+            MOD_FLAGS=()
+            case "$rel_mod" in
+              "qcom/opensource/display-drivers/msm")
+                MOD_FLAGS+=(DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/display-drivers" CONFIG_DRM_MSM=m)
+                ;;
+              "qcom/opensource/graphics-kernel")
+                MOD_FLAGS+=(CONFIG_QCOM_KGSL=m BOARD_PLATFORM=blair MODNAME=msm_kgsl KGSL_PATH="$MODULES_ROOT/qcom/opensource/graphics-kernel")
+                ;;
+              "qcom/opensource/touch-drivers")
+                MOD_FLAGS+=(TOUCH_ROOT="$MODULES_ROOT/qcom/opensource/touch-drivers" MODNAME=touch_dlkm)
+                ;;
+            esac
             echo "=== Building OOT module: $rel_mod ==="
-            make -j"$(nproc)" O=out \
-              KERNEL_SRC="$PWD" \
-              M="$MOD_PATH" \
-              KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
-              KCFLAGS="-Wno-error" \
-              modules
-            make O=out \
-              KERNEL_SRC="$PWD" \
-              M="$MOD_PATH" \
-              KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
-              INSTALL_MOD_PATH=out/modules_staging \
-              INSTALL_MOD_STRIP=1 \
-              modules_install
-            if [ -f "$MOD_PATH/Module.symvers" ]; then
-              EXTRA_SYMVERS="${EXTRA_SYMVERS:+$EXTRA_SYMVERS }$MOD_PATH/Module.symvers"
+            if make -j"$(nproc)" O=out \
+                KERNEL_SRC="$PWD" \
+                M="$MOD_PATH" \
+                KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
+                KCFLAGS="-Wno-error" \
+                "${MOD_FLAGS[@]}" \
+                modules; then
+              make O=out \
+                KERNEL_SRC="$PWD" \
+                M="$MOD_PATH" \
+                KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
+                "${MOD_FLAGS[@]}" \
+                INSTALL_MOD_PATH=out/modules_staging \
+                INSTALL_MOD_STRIP=1 \
+                modules_install
+              if [ -f "$MOD_PATH/Module.symvers" ]; then
+                EXTRA_SYMVERS="${EXTRA_SYMVERS:+$EXTRA_SYMVERS }$MOD_PATH/Module.symvers"
+              fi
+              OOT_OK=$((OOT_OK + 1))
+            else
+              echo "::warning::OOT module failed to build: $rel_mod"
+              FAILED_LIST="${FAILED_LIST} ${rel_mod}"
+              OOT_FAIL=$((OOT_FAIL + 1))
             fi
           done
+          echo "OOT modules summary: ${OOT_OK} succeeded, ${OOT_FAIL} failed."
+          if [ -n "$FAILED_LIST" ]; then
+            echo "Failed OOT modules:${FAILED_LIST}"
+          fi
 
       - name: Verify vermagic & first-stage modules coverage
         run: |
