@@ -300,7 +300,7 @@ jobs:
           MISMATCH=0
           while IFS= read -r -d '' ko; do
             KO_COUNT=$((KO_COUNT + 1))
-            VM="$(modinfo -F vermagic "$ko" 2>/dev/null || true)"
+            VM="$(/usr/sbin/modinfo -F vermagic "$ko" 2>/dev/null || modinfo -F vermagic "$ko" 2>/dev/null || strings "$ko" | grep -m1 "^vermagic=" | cut -d= -f2- || true)"
             if [[ "$VM" != "$KERNEL_RELEASE "* ]]; then
               echo "::error::Vermagic mismatch in $ko: '$VM' (expected prefix '$KERNEL_RELEASE ')"
               MISMATCH=$((MISMATCH + 1))
