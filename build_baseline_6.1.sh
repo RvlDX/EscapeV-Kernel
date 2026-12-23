@@ -32,7 +32,7 @@ CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32:-arm-linux-gnueabi-}"
 
 # Build options
 JOBS="${JOBS:-$(nproc)}"
-MERGE_BUILTIN="${MERGE_BUILTIN:-0}"   # 0 = keep =m (Phase 1 standard), 1 = force =y (-y)
+MERGE_BUILTIN="${MERGE_BUILTIN:-1}"   # 1 = force =y (-y, default for monolithic ROM), 0 = keep =m
 BUILD_OOT_MODULES="${BUILD_OOT_MODULES:-1}" # 1 = build 26 Onefac sm6375-modules in order
 CLEAN_OUT="${CLEAN_OUT:-0}"           # 1 = rm -rf "$OUT_DIR" before build
 PACKAGE_AK3="${PACKAGE_AK3:-0}"       # 1 = package AnyKernel3 zip if .github/anykernel3 exists

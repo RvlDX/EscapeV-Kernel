@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       merge_builtin:
-        description: "Force =m to =y via merge_config.sh -y (false = keep modules)"
+        description: "Force =m to =y via merge_config.sh -y (default true for monolithic ROM)"
         type: boolean
-        default: false
+        default: true
       build_oot_modules:
         description: "Build Onefac sm6375-modules (26 out-of-tree modules)"
         type: boolean
@@ -143,7 +143,7 @@ jobs:
 
       - name: Configure baseline defconfig (Opsi A)
         env:
-          MERGE_BUILTIN: ${{ inputs.merge_builtin == true && '1' || '0' }}
+          MERGE_BUILTIN: ${{ (github.event_name != 'workflow_dispatch' || inputs.merge_builtin) && '1' || '0' }}
         run: |
           set -euo pipefail
           export CC=clang LLVM=1 LLVM_IAS=1
