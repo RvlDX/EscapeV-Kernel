@@ -199,7 +199,7 @@ jobs:
           fi
 
           mkdir -p out/modules_staging
-          make O=out INSTALL_MOD_PATH=out/modules_staging INSTALL_MOD_STRIP=1 modules_install
+          make O=out INSTALL_MOD_PATH="$PWD/out/modules_staging" INSTALL_MOD_STRIP=1 modules_install
 
       - name: Build Onefac out-of-tree modules (26 modules)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_oot_modules }}
@@ -274,7 +274,7 @@ jobs:
                 M="$MOD_PATH" \
                 KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
                 "${MOD_FLAGS[@]}" \
-                INSTALL_MOD_PATH=out/modules_staging \
+                INSTALL_MOD_PATH="$PWD/out/modules_staging" \
                 INSTALL_MOD_STRIP=1 \
                 modules_install
               if [ -f "$MOD_PATH/Module.symvers" ]; then
