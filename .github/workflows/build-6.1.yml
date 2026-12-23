@@ -63,10 +63,17 @@ jobs:
       artifact_name: ${{ steps.package.outputs.artifact_name }}
 
     steps:
-      - name: Checkout kernel source
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+      - name: Checkout kernel source (SHA-256 repo)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
 
       - name: Checkout sm6375-devicetrees
         uses: actions/checkout@v4
