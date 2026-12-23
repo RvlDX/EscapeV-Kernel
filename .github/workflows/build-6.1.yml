@@ -75,31 +75,22 @@ jobs:
           git checkout -q FETCH_HEAD
           git log --oneline -1
 
-      - name: Checkout sm6375-devicetrees
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.devicetrees_repo || 'Onefac/android_kernel_xiaomi_sm6375-devicetrees' }}
-          ref: ${{ inputs.devicetrees_branch || 'lineage-24.0' }}
-          path: ../sm6375-devicetrees
-          fetch-depth: 1
-
-      - name: Checkout sm6375-modules
-        if: ${{ inputs.build_oot_modules != false }}
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.modules_repo || 'Onefac/android_kernel_xiaomi_sm6375-modules' }}
-          ref: ${{ inputs.modules_branch || 'lineage-24.0' }}
-          path: ../sm6375-modules
-          fetch-depth: 1
-
-      - name: Checkout veux device module lists
-        uses: actions/checkout@v4
-        with:
-          repository: Onefac/android_device_xiaomi_veux
-          ref: lineage-24.0
-          path: ../device_veux
-          sparse-checkout: modules
-          fetch-depth: 1
+      - name: Clone external Onefac trees (devicetrees, modules, device_veux)
+        env:
+          DT_REPO: ${{ inputs.devicetrees_repo || 'Onefac/android_kernel_xiaomi_sm6375-devicetrees' }}
+          DT_BRANCH: ${{ inputs.devicetrees_branch || 'lineage-24.0' }}
+          MOD_REPO: ${{ inputs.modules_repo || 'Onefac/android_kernel_xiaomi_sm6375-modules' }}
+          MOD_BRANCH: ${{ inputs.modules_branch || 'lineage-24.0' }}
+          BUILD_OOT: ${{ inputs.build_oot_modules != false && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/../sm6375-devicetrees" "$GITHUB_WORKSPACE/../sm6375-modules" "$GITHUB_WORKSPACE/../device_veux"
+          git clone --depth=1 --branch "$DT_BRANCH" "https://github.com/${DT_REPO}.git" "$GITHUB_WORKSPACE/../sm6375-devicetrees"
+          if [ "$BUILD_OOT" = "1" ]; then
+            git clone --depth=1 --branch "$MOD_BRANCH" "https://github.com/${MOD_REPO}.git" "$GITHUB_WORKSPACE/../sm6375-modules"
+          fi
+          git clone --depth=1 --filter=blob:none --sparse --branch lineage-24.0 "https://github.com/Onefac/android_device_xiaomi_veux.git" "$GITHUB_WORKSPACE/../device_veux"
+          git -C "$GITHUB_WORKSPACE/../device_veux" sparse-checkout set modules
 
       - name: Free disk space
         run: |
