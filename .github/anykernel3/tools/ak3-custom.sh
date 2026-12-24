@@ -74,16 +74,20 @@ check_vendor_hals() {
 
 install_vendor_modules() {
   [ -d "$AKHOME/modules" ] || return 0;
-  local count;
+  [ -f "$SPLITIMG/ramdisk.cpio" ] || return 0;
+  local count f name;
   count=$(find "$AKHOME/modules" -maxdepth 1 -type f -name '*.ko' | wc -l);
   [ "$count" -gt 0 ] || return 0;
-  ui_print " " "Installing $count kernel modules into vendor_boot ramdisk...";
-  rm -rf "$RAMDISK/lib/modules";
-  mkdir -p "$RAMDISK/lib/modules";
-  cp -f "$AKHOME/modules/"* "$RAMDISK/lib/modules/";
-  chmod 0755 "$RAMDISK/lib" "$RAMDISK/lib/modules";
-  chmod 0644 "$RAMDISK/lib/modules/"*;
-  ui_print " " "Installed $count modules into /lib/modules.";
+  ui_print " " "Injecting $count core kernel modules into vendor_boot ramdisk...";
+  magiskboot cpio "$SPLITIMG/ramdisk.cpio" "rm -r lib/modules" 2>/dev/null || true;
+  magiskboot cpio "$SPLITIMG/ramdisk.cpio" "mkdir 0755 lib" 2>/dev/null || true;
+  magiskboot cpio "$SPLITIMG/ramdisk.cpio" "mkdir 0755 lib/modules" || abort "Failed to create lib/modules in vendor_boot ramdisk.";
+  for f in "$AKHOME/modules/"*; do
+    [ -f "$f" ] || continue;
+    name=$(basename "$f");
+    magiskboot cpio "$SPLITIMG/ramdisk.cpio" "add 0644 lib/modules/$name $f" || abort "Failed to inject module $name into vendor_boot ramdisk.";
+  done;
+  ui_print " " "Injected $count modules into /lib/modules cleanly.";
 }
 
 erase_dtbo() {

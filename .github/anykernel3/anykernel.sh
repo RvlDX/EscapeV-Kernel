@@ -26,6 +26,7 @@ NO_BLOCK_DISPLAY=1;
 split_boot;
 
 flash_boot;
+rm -f "$AKHOME/Image" "$AKHOME/Image.gz";
 ## end boot install
 
 
@@ -35,19 +36,21 @@ BLOCK=vendor_boot;
 # reset for vendor_boot patching
 reset_ak;
 
-# vendor_boot install
-dump_boot;
+# vendor_boot install (in-place ramdisk.cpio module injection via magiskboot cpio)
+split_boot;
 
 check_cmdline;
 check_vendor_hals;
 install_vendor_modules;
 
-write_boot;
+flash_boot;
 ## end vendor_boot install
 
 
-# dtbo install (handled by write_boot via dtbo.img if present; fallback to erase_dtbo)
-if [ ! -f "$AKHOME/dtbo.img" -a ! -f "$AKHOME/dtbo" ]; then
+# dtbo install
+if [ -f "$AKHOME/dtbo.img" -o -f "$AKHOME/dtbo" ]; then
+  flash_generic dtbo;
+else
   erase_dtbo;
 fi;
 ## end of dtbo install

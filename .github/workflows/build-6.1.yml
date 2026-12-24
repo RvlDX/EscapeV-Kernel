@@ -466,44 +466,40 @@ jobs:
           fi
           echo "Verified $KO_COUNT kernel modules matching release $KERNEL_RELEASE"
 
-          # Stage flat /lib/modules/<krel> so depmod generates flat modules.dep for Android first_stage_init
+          # Stage ONLY boot-critical core modules (first-stage + display/GPU/touch) into vendor_boot ramdisk
+          # so vendor_boot stays tiny (~2.5 MiB compressed) and avoids ABL ramdisk decompression ceiling or
+          # early-stage camera/audio/wlan probe panics before /vendor is mounted.
           FLAT_ROOT="$PWD/out/ramdisk_modules_root"
           FLAT_DIR="$FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
           rm -rf "$FLAT_ROOT"
           mkdir -p "$FLAT_DIR"
-          while IFS= read -r -d '' ko; do
-            cp -f "$ko" "$FLAT_DIR/$(basename "$ko")"
-          done < <(find out/modules_staging -type f -name '*.ko' -print0)
 
-          /usr/sbin/depmod -b "$FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+          python3 - "out/modules_staging" "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
+          import pathlib, shutil, sys
 
-          # Generate ordered modules.load (excluding blocklisted modules)
-          python3 - "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
-          import pathlib, sys
+          staging = pathlib.Path(sys.argv[1])
+          flat_dir = pathlib.Path(sys.argv[2])
+          dev_mod_dir = pathlib.Path(sys.argv[3])
+          blocklist_file = pathlib.Path(sys.argv[4])
 
-          flat_dir = pathlib.Path(sys.argv[1])
-          dev_mod_dir = pathlib.Path(sys.argv[2])
-          blocklist_file = pathlib.Path(sys.argv[3])
-
-          available = {p.name for p in flat_dir.glob("*.ko")}
+          all_kos = {p.name: p for p in staging.rglob("*.ko")}
           blocked = set()
           if blocklist_file.exists():
               for line in blocklist_file.read_text().splitlines():
                   parts = line.strip().split()
                   if len(parts) >= 2 and parts[0] in ("blocklist", "blacklist"):
-                      name = parts[1].replace("-", "_")
-                      blocked.add(name)
+                      blocked.add(parts[1].replace("-", "_"))
 
           def is_blocked(ko_name: str) -> bool:
-              stem = ko_name[:-3].replace("-", "_")
-              return stem in blocked
+              return ko_name[:-3].replace("-", "_") in blocked
 
           def read_list(path: pathlib.Path):
               if not path.exists():
                   return []
               return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
 
-          priority_oot = [
+          # Boot-critical OOT modules (display + GPU + touchscreen)
+          core_oot = [
               "panel_event_notifier.ko",
               "msm-mmrm.ko",
               "msm_ext_display.ko",
@@ -513,30 +509,33 @@ jobs:
               "focaltech_tp.ko",
           ]
 
-          ordered = []
+          selected = []
           seen = set()
           for src in [
               read_list(dev_mod_dir / "modules.load.first_stage"),
-              priority_oot,
-              read_list(dev_mod_dir / "modules.load"),
-              sorted(available),
+              core_oot,
           ]:
               for mod in src:
-                  if mod in available and mod not in seen and not is_blocked(mod):
-                      ordered.append(mod)
+                  if mod in all_kos and mod not in seen and not is_blocked(mod):
+                      selected.append(mod)
                       seen.add(mod)
 
-          (flat_dir / "modules.load").write_text("\n".join(ordered) + ("\n" if ordered else ""))
-          print(f"Generated modules.load with {len(ordered)} modules (available={len(available)}).")
+          for mod in selected:
+              shutil.copy2(all_kos[mod], flat_dir / mod)
+
+          (flat_dir / "modules.load").write_text("\n".join(selected) + ("\n" if selected else ""))
+          print(f"Selected {len(selected)} core ramdisk modules (from {len(all_kos)} built .ko): {selected}")
           PY
 
-          echo "=== First 30 lines of modules.load ==="
-          head -n 30 "$FLAT_DIR/modules.load"
-          echo "=== modules.dep sample ==="
-          grep -E '^(msm_drm|msm_kgsl|goodix_core)\.ko:' "$FLAT_DIR/modules.dep" || true
+          /usr/sbin/depmod -b "$FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+
+          echo "=== modules.load ==="
+          cat "$FLAT_DIR/modules.load"
+          echo "=== modules.dep ==="
+          cat "$FLAT_DIR/modules.dep"
           du -sh "$FLAT_DIR"
 
-      - name: Merge full veux DTB, build dummy dtbo.img & package self-contained AnyKernel3 zip
+      - name: Merge full veux DTB, fix root IDs & bootargs, build dummy dtbo.img & package AnyKernel3 zip
         id: package
         run: |
           set -euo pipefail
@@ -602,9 +601,24 @@ jobs:
             apply_overlay "$ov" "$req"
           done
 
-          # Hard gate: verify merged DTB contains display splash reservation, MDP, panel, GPU, touch
+          # fdtoverlay does not copy root '/' properties from veux-sm6375-overlay.dtbo.
+          # Restore exact veux root IDs matching working 5.4 DTB and sanitize chosen/bootargs
+          # (drop fw_devlink.strict=1 and /vendor/firmware_mnt/image override).
+          fdtput -t s "$CUR_DTB" / model "Qualcomm Technologies, Inc. VEUX QRD NOPMI"
+          fdtput -t s "$CUR_DTB" / compatible "qcom,blair-qrd" "qcom,blair" "qcom,qrd"
+          fdtput -t x "$CUR_DTB" / qcom,msm-id 0x1fb 0x10000 0x242 0x10000
+          fdtput -t x "$CUR_DTB" / qcom,board-id 0x1000b 0x0
+          fdtput -t x "$CUR_DTB" / qcom,pmic-id-size 0x4
+          fdtput -t x "$CUR_DTB" / qcom,pmic-id 0x2d 0x0 0x0 0x0
+          fdtput -t s "$CUR_DTB" /chosen bootargs "log_buf_len=256K rcupdate.rcu_expedited=1 rcu_nocbs=0-7 kpti=off noirqdebug fw_devlink=permissive"
+
+          # Hard gate: verify merged DTB contains exact veux IDs, permissive fw_devlink, display, splash, GPU, touch
           dtc -I dtb -O dts -o out/veux-full-merged.dts "$CUR_DTB" 2>/dev/null
+          head -n 25 out/veux-full-merged.dts
           for sym in \
+            'qcom,board-id = <0x1000b 0x00>' \
+            'qcom,pmic-id = <0x2d 0x00 0x00 0x00>' \
+            'fw_devlink=permissive' \
             'cont_splash_region' \
             'mdss_mdp' \
             'qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid' \
@@ -616,9 +630,9 @@ jobs:
               exit 1
             fi
           done
-          echo "Verified merged veux DTB ($(stat -c%s "$CUR_DTB") bytes) contains display, splash, GPU, and touch nodes."
+          echo "Verified merged veux DTB ($(stat -c%s "$CUR_DTB") bytes) contains veux IDs, display, splash, GPU, and touch nodes."
 
-          # Build valid minimal veux dummy dtbo.img (matching working 5.4 dtbo structure so ABL never applies stale overlays)
+          # Build valid minimal veux dummy dtbo.img matching both 507 and 578 SoC IDs + veux board/pmic IDs
           cat > out/veux-dummy-overlay.dts <<'EOF'
           /dts-v1/;
           /plugin/;
@@ -626,8 +640,10 @@ jobs:
           / {
           	model = "Qualcomm Technologies, Inc. VEUX QRD NOPMI";
           	compatible = "qcom,blair-qrd", "qcom,blair", "qcom,qrd";
-          	qcom,msm-id = <507 0x10000>;
+          	qcom,msm-id = <507 0x10000>, <578 0x10000>;
           	qcom,board-id = <0x1000B 0>;
+          	qcom,pmic-id-size = <4>;
+          	qcom,pmic-id = <0x2D 0x0 0x0 0x0>;
           	fragment@0 {
           		target-path = "/";
           		__overlay__ { };
@@ -640,7 +656,7 @@ jobs:
             | tar -xz -C /tmp/libufdt mkdtboimg.py
           python3 /tmp/libufdt/mkdtboimg.py create dtbo.img --page_size=4096 out/veux-dummy-overlay.dtbo
 
-          # Package single self-contained AnyKernel3 zip (Image.gz + full merged dtb + dtbo.img + /lib/modules)
+          # Package single self-contained AnyKernel3 zip (Image.gz + full merged dtb + dtbo.img + core /lib/modules)
           FLAT_DIR="$PWD/out/ramdisk_modules_root/lib/modules/$KERNEL_RELEASE"
           WORK=ak3
           rm -rf "$WORK"
@@ -653,7 +669,7 @@ jobs:
           for meta in modules.load modules.dep modules.softdep modules.alias; do
             [ -f "$FLAT_DIR/$meta" ] && cp -f "$FLAT_DIR/$meta" "$WORK/modules/"
           done
-          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) .ko modules inside AnyKernel3 zip."
+          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) core .ko modules inside AnyKernel3 zip."
 
           sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE}) - hiro|" "$WORK/anykernel.sh"
 
