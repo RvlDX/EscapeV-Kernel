@@ -47,12 +47,8 @@ flash_boot;
 ## end vendor_boot install
 
 
-# dtbo install
-if [ -f "$AKHOME/dtbo.img" -o -f "$AKHOME/dtbo" ]; then
-  flash_generic dtbo;
-else
-  erase_dtbo;
-fi;
+# dtbo install: erase dtbo cleanly (matches working nebula-veux; merged veux DTB lives in vendor_boot)
+erase_dtbo;
 ## end of dtbo install
 
 ui_print " " "Hope you enjoy using this kernel!";

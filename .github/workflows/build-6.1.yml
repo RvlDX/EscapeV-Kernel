@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       merge_builtin:
-        description: "Force =m to =y via merge_config.sh -y (default true for monolithic ROM)"
+        description: "Force vendor fragment =m to =y (default false: keep official Onefac GKI 6.1 module architecture)"
         type: boolean
-        default: true
+        default: false
       build_oot_modules:
         description: "Build Onefac sm6375-modules (26 out-of-tree modules)"
         type: boolean
@@ -141,9 +141,9 @@ jobs:
           fi
           test -f include/dt-bindings/msm-camera.h
 
-      - name: Configure baseline defconfig (Opsi A)
+      - name: Configure baseline defconfig (Opsi A - Official Onefac GKI Modules)
         env:
-          MERGE_BUILTIN: ${{ (github.event_name != 'workflow_dispatch' || inputs.merge_builtin) && '1' || '0' }}
+          MERGE_BUILTIN: ${{ (github.event_name == 'workflow_dispatch' && inputs.merge_builtin) && '1' || '0' }}
         run: |
           set -euo pipefail
           export CC=clang LLVM=1 LLVM_IAS=1
@@ -157,7 +157,7 @@ jobs:
             arch/arm64/configs/vendor/veux_GKI.config
 
           if [ "$MERGE_BUILTIN" = "1" ]; then
-            echo "Converting vendor fragment =m options (+ ZRAM/ZSMALLOC) to =y built-in..."
+            echo "Optional MERGE_BUILTIN=1 requested; converting safe vendor =m options to =y..."
             python3 - <<'PY'
           import pathlib, re
           cfg_path = pathlib.Path("out/.config")
@@ -165,11 +165,18 @@ jobs:
               pathlib.Path("arch/arm64/configs/vendor/blair_GKI.config"),
               pathlib.Path("arch/arm64/configs/vendor/veux_GKI.config"),
           ]
-          want_y = {"CONFIG_ZRAM", "CONFIG_ZSMALLOC"}
+          # Never force initcall-sensitive QCOM hooks/WALT/minidump/dload/debug modules to =y
+          skip_y = {
+              "CONFIG_SCHED_WALT", "CONFIG_QCOM_MINIDUMP", "CONFIG_QCOM_VA_MINIDUMP",
+              "CONFIG_QCOM_RAMDUMP", "CONFIG_POWER_RESET_QCOM_DOWNLOAD_MODE",
+              "CONFIG_QCOM_CPU_VENDOR_HOOKS", "CONFIG_QCOM_LOGBUF_VENDOR_HOOKS",
+              "CONFIG_QCOM_MEM_HOOKS", "CONFIG_MSM_RDBG", "CONFIG_QCOM_EUD",
+          }
+          want_y = set()
           for f in frags:
               for line in f.read_text().splitlines():
                   m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=m$", line.strip())
-                  if m:
+                  if m and m.group(1) not in skip_y and not any(k in m.group(1) for k in ("CORESIGHT", "STM", "DEBUG", "TEST")):
                       want_y.add(m.group(1))
           lines = cfg_path.read_text().splitlines()
           converted = 0
@@ -182,17 +189,31 @@ jobs:
               else:
                   out_lines.append(line)
           cfg_path.write_text("\n".join(out_lines) + "\n")
-          print(f"Converted {converted} =m options to =y before olddefconfig.")
+          print(f"Converted {converted} safe =m options to =y before olddefconfig.")
           PY
           fi
 
+          # Strip 6+ MiB embedded BTF/DWARF bloat so uncompressed Image stays ~28-31 MiB,
+          # disable forced download-mode/wdog-bite on panic, and keep pstore/ramoops enabled.
           scripts/config --file out/.config \
             -d LOCALVERSION_AUTO \
+            -d DEBUG_INFO_BTF \
+            -d DEBUG_INFO_BTF_MODULES \
+            -d DEBUG_INFO_DWARF4 \
+            -d DEBUG_INFO_DWARF5 \
+            -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+            -e DEBUG_INFO_NONE \
+            -d POWER_RESET_QCOM_DOWNLOAD_MODE_DEFAULT \
+            -d QCOM_FORCE_WDOG_BITE_ON_PANIC \
             -e MEMCG \
             -e TMPFS_XATTR \
             -e TMPFS_POSIX_ACL \
             -e MODULES \
-            -e MODULE_UNLOAD
+            -e MODULE_UNLOAD \
+            -e PSTORE \
+            -e PSTORE_CONSOLE \
+            -e PSTORE_PMSG \
+            -e PSTORE_RAM
 
           make O=out olddefconfig
 
@@ -200,27 +221,14 @@ jobs:
             CONFIG_TARGET_PRODUCT_VEUX=y \
             CONFIG_ARCH_BLAIR=y \
             CONFIG_MODULES=y \
-            CONFIG_MEMCG=y; do
+            CONFIG_MEMCG=y \
+            CONFIG_PSTORE_RAM=y; do
             grep -q "^${req}$" out/.config || { echo "::error::Missing required config: $req"; exit 1; }
           done
-
-          if [ "$MERGE_BUILTIN" = "1" ]; then
-            for req in \
-              CONFIG_COMMON_CLK_QCOM=y \
-              CONFIG_SM_GCC_BLAIR=y \
-              CONFIG_SM_DISPCC_BLAIR=y \
-              CONFIG_PINCTRL_BLAIR=y \
-              CONFIG_SCSI_UFS_QCOM=y \
-              CONFIG_REGULATOR_QTI_FIXED_VOLTAGE=y \
-              CONFIG_REGULATOR_STUB=y \
-              CONFIG_REGULATOR_PROXY_CONSUMER=y \
-              CONFIG_QCOM_PANEL_EVENT_NOTIFIER=y; do
-              grep -q "^${req}$" out/.config || { echo "::error::Expected built-in =y but got: $(grep "^${req%=*}" out/.config || echo unset)"; exit 1; }
-            done
-          fi
+          echo "CONFIG_DEBUG_INFO_BTF status: $(grep 'DEBUG_INFO_BTF' out/.config || echo unset)"
           echo "Remaining =m entries in out/.config: $(grep -c '=m$' out/.config || true)"
 
-      - name: Build Image, DTBs, external techpack DTBOs, and in-tree modules
+      - name: Build raw Image, DTBs, external techpack DTBOs, and in-tree modules
         id: build_kernel
         run: |
           set -euo pipefail
@@ -228,7 +236,7 @@ jobs:
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image.gz dtbs modules
+          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
 
           # Build all sm6375-devicetrees techpack DTBO subdirectories (display, graphics, camera, video, wlan, bt, data, dsp)
           for dt_sub in display graphics camera video wlan bt data dsp; do
@@ -250,12 +258,12 @@ jobs:
           KERNEL_RELEASE="$(cat out/include/config/kernel.release)"
           echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
 
-          IMAGE_BYTES=$(stat -c%s out/arch/arm64/boot/Image.gz)
+          IMAGE_BYTES=$(stat -c%s out/arch/arm64/boot/Image)
           IMAGE_MIB=$(( (IMAGE_BYTES + 1048575) / 1048576 ))
           echo "Kernel release: $KERNEL_RELEASE"
-          echo "Image.gz size : ${IMAGE_MIB} MiB (${IMAGE_BYTES} bytes)"
-          if [ "$IMAGE_MIB" -ge 48 ]; then
-            echo "::warning::Image size (${IMAGE_MIB} MiB) is at or above the 48 MiB bootloader ceiling."
+          echo "Raw Image size: ${IMAGE_MIB} MiB (${IMAGE_BYTES} bytes)"
+          if [ "$IMAGE_MIB" -ge 39 ]; then
+            echo "::warning::Raw Image size (${IMAGE_MIB} MiB) is close to 40 MiB!"
           fi
 
           mkdir -p out/modules_staging
@@ -466,23 +474,33 @@ jobs:
           fi
           echo "Verified $KO_COUNT kernel modules matching release $KERNEL_RELEASE"
 
-          # Stage ONLY boot-critical core modules (first-stage + display/GPU/touch) into vendor_boot ramdisk
-          # so vendor_boot stays tiny (~2.5 MiB compressed) and avoids ABL ramdisk decompression ceiling or
-          # early-stage camera/audio/wlan probe panics before /vendor is mounted.
+          # Compute transitive depmod closure over ALL built .ko files, then bundle ONLY:
+          #   1. Onefac modules.load.first_stage (90 boot-critical SoC/UFS/clock/pinctrl/regulator modules)
+          #   2. Onefac modules.load.recovery (68 recovery/USB-ADB/display/touch/TrustZone/battery modules)
+          #   3. Core Android graphics/TrustZone/DSP OOT modules (msm_kgsl, msm_ext_display, focaltech_tp, qce50, adsprpc, etc.)
+          #   4. Any transitive .ko dependency required by (1)-(3) per depmod!
+          ALL_FLAT_ROOT="$PWD/out/all_flat_modules_root"
+          ALL_FLAT_DIR="$ALL_FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
           FLAT_ROOT="$PWD/out/ramdisk_modules_root"
           FLAT_DIR="$FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
-          rm -rf "$FLAT_ROOT"
-          mkdir -p "$FLAT_DIR"
+          rm -rf "$ALL_FLAT_ROOT" "$FLAT_ROOT"
+          mkdir -p "$ALL_FLAT_DIR" "$FLAT_DIR"
 
-          python3 - "out/modules_staging" "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
+          while IFS= read -r -d '' ko; do
+            cp -f "$ko" "$ALL_FLAT_DIR/$(basename "$ko")"
+          done < <(find out/modules_staging -type f -name '*.ko' -print0)
+
+          /usr/sbin/depmod -b "$ALL_FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+
+          python3 - "$ALL_FLAT_DIR" "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
           import pathlib, shutil, sys
 
-          staging = pathlib.Path(sys.argv[1])
+          all_dir = pathlib.Path(sys.argv[1])
           flat_dir = pathlib.Path(sys.argv[2])
           dev_mod_dir = pathlib.Path(sys.argv[3])
           blocklist_file = pathlib.Path(sys.argv[4])
 
-          all_kos = {p.name: p for p in staging.rglob("*.ko")}
+          all_kos = {p.name: p for p in all_dir.glob("*.ko")}
           blocked = set()
           if blocklist_file.exists():
               for line in blocklist_file.read_text().splitlines():
@@ -498,44 +516,91 @@ jobs:
                   return []
               return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
 
-          # Boot-critical OOT modules (display + GPU + touchscreen)
-          core_oot = [
-              "panel_event_notifier.ko",
-              "msm-mmrm.ko",
+          # Parse depmod graph from ALL built modules
+          deps = {}
+          dep_file = all_dir / "modules.dep"
+          if dep_file.exists():
+              for line in dep_file.read_text().splitlines():
+                  if ":" not in line:
+                      continue
+                  mod, rest = line.split(":", 1)
+                  deps[pathlib.Path(mod.strip()).name] = [pathlib.Path(d.strip()).name for d in rest.split() if d.strip()]
+
+          fs_list = read_list(dev_mod_dir / "modules.load.first_stage")
+          rec_list = read_list(dev_mod_dir / "modules.load.recovery")
+          extra_boot_oot = [
               "msm_ext_display.ko",
-              "msm_drm.ko",
               "msm_kgsl.ko",
-              "goodix_core.ko",
               "focaltech_tp.ko",
+              "qce50_dlkm.ko",
+              "qcedev-mod_dlkm.ko",
+              "qcrypto-msm_dlkm.ko",
+              "qrng_dlkm.ko",
+              "hdcp_qseecom_dlkm.ko",
+              "tz_log_dlkm.ko",
+              "frpc-adsprpc.ko",
+              "cdsp-loader.ko",
+              "msm_video.ko",
+              "btpower.ko",
+              "bt_fm_slim.ko",
+              "nxp-nci.ko",
           ]
 
-          selected = []
-          seen = set()
-          for src in [
-              read_list(dev_mod_dir / "modules.load.first_stage"),
-              core_oot,
-          ]:
-              for mod in src:
-                  if mod in all_kos and mod not in seen and not is_blocked(mod):
-                      selected.append(mod)
-                      seen.add(mod)
+          def resolve_ordered(seed_lists):
+              ordered = []
+              seen = set()
+              def add_with_deps(mod):
+                  if mod in seen or mod not in all_kos or is_blocked(mod):
+                      return
+                  seen.add(mod)
+                  for d in deps.get(mod, []):
+                      add_with_deps(d)
+                  ordered.append(mod)
+              for lst in seed_lists:
+                  for m in lst:
+                      add_with_deps(m)
+              return ordered
 
-          for mod in selected:
+          rec_ordered = resolve_ordered([fs_list, rec_list])
+          boot_ordered = resolve_ordered([fs_list, rec_list, extra_boot_oot])
+
+          for mod in boot_ordered:
               shutil.copy2(all_kos[mod], flat_dir / mod)
 
-          (flat_dir / "modules.load").write_text("\n".join(selected) + ("\n" if selected else ""))
-          print(f"Selected {len(selected)} core ramdisk modules (from {len(all_kos)} built .ko): {selected}")
+          (flat_dir / "modules.load").write_text("\n".join(boot_ordered) + "\n")
+          (flat_dir / "modules.load.recovery").write_text("\n".join(rec_ordered) + "\n")
+          print(f"Selected {len(boot_ordered)} boot modules ({len(rec_ordered)} recovery modules) from {len(all_kos)} built .ko.")
           PY
 
           /usr/sbin/depmod -b "$FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
 
-          echo "=== modules.load ==="
-          cat "$FLAT_DIR/modules.load"
-          echo "=== modules.dep ==="
-          cat "$FLAT_DIR/modules.dep"
+          # Verify every dependency in final modules.dep is present in FLAT_DIR
+          python3 - "$FLAT_DIR" <<'PY'
+          import pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          present = {p.name for p in d.glob("*.ko")}
+          missing = []
+          for line in (d / "modules.dep").read_text().splitlines():
+              if ":" not in line:
+                  continue
+              mod, rest = line.split(":", 1)
+              for dep in rest.split():
+                  dep_name = pathlib.Path(dep).name
+                  if dep_name not in present:
+                      missing.append((mod.strip(), dep_name))
+          if missing:
+              print("MISSING MODULE DEPS:", missing)
+              raise SystemExit(1)
+          print(f"Verified 0 missing dependencies across {len(present)} bundled .ko modules.")
+          PY
+
+          echo "=== modules.load (first 20 & last 20) ==="
+          head -n 20 "$FLAT_DIR/modules.load"
+          echo "..."
+          tail -n 20 "$FLAT_DIR/modules.load"
           du -sh "$FLAT_DIR"
 
-      - name: Merge full veux DTB, fix root IDs & bootargs, build dummy dtbo.img & package AnyKernel3 zip
+      - name: Merge full veux DTB, fix root IDs & bootargs & package AnyKernel3 zip (raw Image + erase_dtbo)
         id: package
         run: |
           set -euo pipefail
@@ -601,9 +666,7 @@ jobs:
             apply_overlay "$ov" "$req"
           done
 
-          # fdtoverlay does not copy root '/' properties from veux-sm6375-overlay.dtbo.
           # Restore exact veux root IDs matching working 5.4 DTB and sanitize chosen/bootargs
-          # (drop fw_devlink.strict=1 and /vendor/firmware_mnt/image override).
           fdtput -t s "$CUR_DTB" / model "Qualcomm Technologies, Inc. VEUX QRD NOPMI"
           fdtput -t s "$CUR_DTB" / compatible "qcom,blair-qrd" "qcom,blair" "qcom,qrd"
           fdtput -t x "$CUR_DTB" / qcom,msm-id 0x1fb 0x10000 0x242 0x10000
@@ -614,7 +677,7 @@ jobs:
 
           # Hard gate: verify merged DTB contains exact veux IDs, permissive fw_devlink, display, splash, GPU, touch
           dtc -I dtb -O dts -o out/veux-full-merged.dts "$CUR_DTB" 2>/dev/null
-          head -n 25 out/veux-full-merged.dts
+          head -n 20 out/veux-full-merged.dts
           for sym in \
             'qcom,board-id = <0x1000b 0x00>' \
             'qcom,pmic-id = <0x2d 0x00 0x00 0x00>' \
@@ -632,50 +695,27 @@ jobs:
           done
           echo "Verified merged veux DTB ($(stat -c%s "$CUR_DTB") bytes) contains veux IDs, display, splash, GPU, and touch nodes."
 
-          # Build valid minimal veux dummy dtbo.img matching both 507 and 578 SoC IDs + veux board/pmic IDs
-          cat > out/veux-dummy-overlay.dts <<'EOF'
-          /dts-v1/;
-          /plugin/;
-
-          / {
-          	model = "Qualcomm Technologies, Inc. VEUX QRD NOPMI";
-          	compatible = "qcom,blair-qrd", "qcom,blair", "qcom,qrd";
-          	qcom,msm-id = <507 0x10000>, <578 0x10000>;
-          	qcom,board-id = <0x1000B 0>;
-          	qcom,pmic-id-size = <4>;
-          	qcom,pmic-id = <0x2D 0x0 0x0 0x0>;
-          	fragment@0 {
-          		target-path = "/";
-          		__overlay__ { };
-          	};
-          };
-          EOF
-          dtc -@ -I dts -O dtb -o out/veux-dummy-overlay.dtbo out/veux-dummy-overlay.dts
-          mkdir -p /tmp/libufdt
-          curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/android14-release/utils/src.tar.gz" \
-            | tar -xz -C /tmp/libufdt mkdtboimg.py
-          python3 /tmp/libufdt/mkdtboimg.py create dtbo.img --page_size=4096 out/veux-dummy-overlay.dtbo
-
-          # Package single self-contained AnyKernel3 zip (Image.gz + full merged dtb + dtbo.img + core /lib/modules)
+          # Package single self-contained AnyKernel3 zip:
+          # raw uncompressed Image + full merged veux dtb + /lib/modules (first_stage + recovery + core OOT)
+          # NOTE: no synthetic dtbo.img; anykernel.sh calls erase_dtbo (proven to avoid ABL fastboot bounce).
           FLAT_DIR="$PWD/out/ramdisk_modules_root/lib/modules/$KERNEL_RELEASE"
           WORK=ak3
           rm -rf "$WORK"
           cp -a .github/anykernel3 "$WORK"
-          cp out/arch/arm64/boot/Image.gz "$WORK/Image.gz"
+          cp out/arch/arm64/boot/Image "$WORK/Image"
           cp "$CUR_DTB" "$WORK/dtb"
-          cp dtbo.img "$WORK/dtbo.img"
           mkdir -p "$WORK/modules"
           cp -f "$FLAT_DIR"/*.ko "$WORK/modules/"
-          for meta in modules.load modules.dep modules.softdep modules.alias; do
+          for meta in modules.load modules.load.recovery modules.dep modules.softdep modules.alias; do
             [ -f "$FLAT_DIR/$meta" ] && cp -f "$FLAT_DIR/$meta" "$WORK/modules/"
           done
-          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) core .ko modules inside AnyKernel3 zip."
+          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) .ko modules inside AnyKernel3 zip."
 
           sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE}) - hiro|" "$WORK/anykernel.sh"
 
           find "$WORK" -type d -exec chmod 0775 {} +
           find "$WORK" -type f -exec chmod 0664 {} +
-          for f in Image.gz anykernel.sh META-INF/com/google/android/update-binary \
+          for f in Image anykernel.sh META-INF/com/google/android/update-binary \
                    tools/ak3-core.sh tools/ak3-custom.sh tools/busybox tools/fdtput tools/magiskboot; do
             [ -f "$WORK/$f" ] && chmod 0775 "$WORK/$f"
           done
@@ -686,12 +726,12 @@ jobs:
 
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
           tar -C out/modules_staging -czf "$MOD_TAR" .
-          sha256sum "$ZIP" dtbo.img "$MOD_TAR" | tee "${ZIP}.sha256"
+          sha256sum "$ZIP" "$MOD_TAR" | tee "${ZIP}.sha256"
 
           echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
           echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${ZIP%.zip}" >> "$GITHUB_OUTPUT"
-          ls -lh "$ZIP" "$MOD_TAR" dtbo.img
+          ls -lh "$ZIP" "$MOD_TAR"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -701,7 +741,6 @@ jobs:
             ${{ steps.package.outputs.zip_name }}
             ${{ steps.package.outputs.modules_archive }}
             ${{ steps.package.outputs.zip_name }}.sha256
-            dtbo.img
 
   release:
     needs: build

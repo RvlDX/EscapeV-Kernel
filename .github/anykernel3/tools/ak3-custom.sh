@@ -78,15 +78,16 @@ install_vendor_modules() {
   local count f name;
   count=$(find "$AKHOME/modules" -maxdepth 1 -type f -name '*.ko' | wc -l);
   [ "$count" -gt 0 ] || return 0;
-  ui_print " " "Injecting $count core kernel modules into vendor_boot ramdisk...";
+  ui_print " " "Injecting $count kernel modules into vendor_boot ramdisk...";
   magiskboot cpio "$SPLITIMG/ramdisk.cpio" "rm -r lib/modules" 2>/dev/null || true;
   magiskboot cpio "$SPLITIMG/ramdisk.cpio" "mkdir 0755 lib" 2>/dev/null || true;
-  magiskboot cpio "$SPLITIMG/ramdisk.cpio" "mkdir 0755 lib/modules" || abort "Failed to create lib/modules in vendor_boot ramdisk.";
+  set -- "mkdir 0755 lib/modules";
   for f in "$AKHOME/modules/"*; do
     [ -f "$f" ] || continue;
     name=$(basename "$f");
-    magiskboot cpio "$SPLITIMG/ramdisk.cpio" "add 0644 lib/modules/$name $f" || abort "Failed to inject module $name into vendor_boot ramdisk.";
+    set -- "$@" "add 0644 lib/modules/$name $f";
   done;
+  magiskboot cpio "$SPLITIMG/ramdisk.cpio" "$@" || abort "Failed to inject kernel modules into vendor_boot ramdisk.";
   ui_print " " "Injected $count modules into /lib/modules cleanly.";
 }
 
