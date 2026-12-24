@@ -132,18 +132,30 @@ jobs:
 
           ZIP="${TAG}-$(date +%Y%m%d).zip"
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
+          ZIP_SHA256="$(sha256sum "$ZIP" | awk '{print $1}')"
+          ZIP_SIZE="$(ls -lh "$ZIP" | awk '{print $5}')"
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
-          echo "ARTIFACT_NAME=${ZIP%.zip}" >> "$GITHUB_ENV"
-          sha256sum "$ZIP" | tee "$ZIP.sha256"
+          echo "ZIP_SHA256=$ZIP_SHA256" >> "$GITHUB_ENV"
+          echo "ZIP_SIZE=$ZIP_SIZE" >> "$GITHUB_ENV"
+          echo "${ZIP_SHA256}  ${ZIP}"
           ls -lh "$ZIP"
+          {
+            echo "### ${ZIP}"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| File | \`${ZIP}\` |"
+            echo "| Size | \`${ZIP_SIZE}\` |"
+            echo "| Branch | \`${BRANCH}\` |"
+            echo "| Commit | \`${GITHUB_SHA:0:9}\` |"
+            echo "| SHA-256 | \`${ZIP_SHA256}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: |
-            ${{ env.ZIP }}
-            ${{ env.ZIP }}.sha256
+          path: ${{ env.ZIP }}
+          archive: false
 
       - name: Create GitHub Release
         if: ${{ inputs.release == true || startsWith(github.ref, 'refs/tags/v') }}
@@ -156,8 +168,10 @@ jobs:
           else
             TAG="build-${GITHUB_REF_NAME}-$(date +%Y%m%d-%H%M%S)"
           fi
-          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
+          NOTES=$(printf 'EscapeV kernel build for `%s` (`%s`)\n\n- **File**: `%s` (%s)\n- **SHA-256**: `%s`' \
+            "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$ZIP" "$ZIP_SIZE" "$ZIP_SHA256")
+          gh release create "$TAG" "$ZIP" \
             --title "$TAG" \
-            --notes "EscapeV kernel build for $GITHUB_REF_NAME" \
+            --notes "$NOTES" \
             --target "$GITHUB_SHA" \
-            || gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
+            || gh release upload "$TAG" "$ZIP" --clobber
