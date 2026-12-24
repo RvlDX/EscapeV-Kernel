@@ -210,9 +210,9 @@ log_ok "Defconfig terverifikasi."
 
 # --- Step 3: Build Image, DTBs, and In-Tree Modules ---------------------------
 log_info "Membangun Image, dtbs, dan in-tree modules..."
-make "${MAKE_ARGS[@]}" -j"$JOBS" KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
+make "${MAKE_ARGS[@]}" -j"$JOBS" KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image.gz dtbs modules
 
-IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image"
+IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image.gz"
 [[ -f "$IMAGE_PATH" ]] || { log_error "Build gagal: $IMAGE_PATH tidak ditemukan."; exit 1; }
 
 KERNEL_RELEASE="$(cat "$OUT_DIR/include/config/kernel.release")"
@@ -326,7 +326,7 @@ if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/modules/modules.load.first_stage" ]]; 
 fi
 
 # --- Step 6: Stage Artifacts (Image, DTB/DTBO, Modules) -----------------------
-cp -f "$IMAGE_PATH" "$STAGING_DIR/Image"
+cp -f "$IMAGE_PATH" "$STAGING_DIR/Image.gz"
 
 DTB_VEUX="$OUT_DIR/arch/arm64/boot/dts/vendor/qcom/blair-veux-sm6375-overlay.dtb"
 DTBO_VEUX="$OUT_DIR/arch/arm64/boot/dts/vendor/qcom/veux-sm6375-overlay.dtbo"
@@ -359,7 +359,7 @@ if [[ "$PACKAGE_AK3" == "1" ]]; then
         AK3_WORK="$OUT_DIR/ak3_work"
         rm -rf "$AK3_WORK"
         cp -a "$KERNEL_DIR/.github/anykernel3" "$AK3_WORK"
-        cp -f "$IMAGE_PATH" "$AK3_WORK/Image"
+        cp -f "$IMAGE_PATH" "$AK3_WORK/Image.gz"
         cp -f "$SELECTED_DTB" "$AK3_WORK/dtb"
         sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE})|" "$AK3_WORK/anykernel.sh"
         sed -i 's|^erase_dtbo;|#erase_dtbo;  # disabled for Phase 1 baseline safety|' "$AK3_WORK/anykernel.sh"
