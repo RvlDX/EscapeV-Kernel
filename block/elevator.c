@@ -639,6 +639,20 @@ static struct elevator_type *elevator_get_default(struct request_queue *q)
 #endif
 }
 
+static struct elevator_type *elevator_get_default_disk(struct request_queue *q,
+						       const char *disk_name)
+{
+#if IS_ENABLED(CONFIG_MQ_IOSCHED_ADIOS)
+	if (disk_name && !strcmp(disk_name, "sda")) {
+		struct elevator_type *e = elevator_get(q, "adios", false);
+
+		if (e)
+			return e;
+	}
+#endif
+	return elevator_get_default(q);
+}
+
 /*
  * Get the first elevator providing the features required by the request queue.
  * Default to "none" if no matching elevator is found.
@@ -670,7 +684,7 @@ static struct elevator_type *elevator_get_by_features(struct request_queue *q)
  * features. If no suitable elevator is find or if the chosen elevator
  * initialization fails, fall back to the "none" elevator (no elevator).
  */
-void elevator_init_mq(struct request_queue *q)
+void elevator_init_mq_disk(struct request_queue *q, const char *disk_name)
 {
 	struct elevator_type *e;
 	int err;
@@ -684,7 +698,7 @@ void elevator_init_mq(struct request_queue *q)
 		return;
 
 	if (!q->required_elevator_features)
-		e = elevator_get_default(q);
+		e = elevator_get_default_disk(q, disk_name);
 	else
 		e = elevator_get_by_features(q);
 	if (!e)
@@ -703,6 +717,11 @@ void elevator_init_mq(struct request_queue *q)
 			"falling back to \"none\"\n", e->elevator_name);
 		elevator_put(e);
 	}
+}
+
+void elevator_init_mq(struct request_queue *q)
+{
+	elevator_init_mq_disk(q, NULL);
 }
 
 
