@@ -58,9 +58,12 @@ jobs:
     timeout-minutes: 240
     outputs:
       zip_name: ${{ steps.package.outputs.zip_name }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+      zip_size: ${{ steps.package.outputs.zip_size }}
       modules_archive: ${{ steps.package.outputs.modules_archive }}
+      modules_sha256: ${{ steps.package.outputs.modules_sha256 }}
+      modules_size: ${{ steps.package.outputs.modules_size }}
       kernel_release: ${{ steps.build_kernel.outputs.kernel_release }}
-      artifact_name: ${{ steps.package.outputs.artifact_name }}
 
     steps:
       - name: Checkout kernel source (SHA-256 repo)
@@ -726,21 +729,44 @@ jobs:
 
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
           tar -C out/modules_staging -czf "$MOD_TAR" .
-          sha256sum "$ZIP" "$MOD_TAR" | tee "${ZIP}.sha256"
-
-          echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=${ZIP%.zip}" >> "$GITHUB_OUTPUT"
+          ZIP_SHA256="$(sha256sum "$ZIP" | awk '{print $1}')"
+          MOD_SHA256="$(sha256sum "$MOD_TAR" | awk '{print $1}')"
+          ZIP_SIZE="$(ls -lh "$ZIP" | awk '{print $5}')"
+          MOD_SIZE="$(ls -lh "$MOD_TAR" | awk '{print $5}')"
+          echo "${ZIP_SHA256}  ${ZIP}"
+          echo "${MOD_SHA256}  ${MOD_TAR}"
           ls -lh "$ZIP" "$MOD_TAR"
 
-      - name: Upload build artifacts
+          echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "zip_sha256=$ZIP_SHA256" >> "$GITHUB_OUTPUT"
+          echo "zip_size=$ZIP_SIZE" >> "$GITHUB_OUTPUT"
+          echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
+          echo "modules_sha256=$MOD_SHA256" >> "$GITHUB_OUTPUT"
+          echo "modules_size=$MOD_SIZE" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### ${ZIP}"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| \`${ZIP}\` | \`${ZIP_SIZE}\` | \`${ZIP_SHA256}\` |"
+            echo "| \`${MOD_TAR}\` | \`${MOD_SIZE}\` | \`${MOD_SHA256}\` |"
+            echo ""
+            echo "- Branch: \`${GITHUB_REF_NAME}\`"
+            echo "- Commit: \`${GITHUB_SHA:0:9}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload kernel zip
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.artifact_name }}
-          path: |
-            ${{ steps.package.outputs.zip_name }}
-            ${{ steps.package.outputs.modules_archive }}
-            ${{ steps.package.outputs.zip_name }}.sha256
+          path: ${{ steps.package.outputs.zip_name }}
+          archive: false
+
+      - name: Upload modules archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.modules_archive }}
+          archive: false
 
   release:
     needs: build
@@ -749,17 +775,29 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+      - name: Download kernel zip
+        uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.artifact_name }}
+          name: ${{ needs.build.outputs.zip_name }}
           path: dist
+          skip-decompress: true
+
+      - name: Download modules archive
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.modules_archive }}
+          path: dist
+          skip-decompress: true
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           ZIP: ${{ needs.build.outputs.zip_name }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          ZIP_SIZE: ${{ needs.build.outputs.zip_size }}
           MOD_TAR: ${{ needs.build.outputs.modules_archive }}
+          MOD_SHA256: ${{ needs.build.outputs.modules_sha256 }}
+          MOD_SIZE: ${{ needs.build.outputs.modules_size }}
           KERNEL_RELEASE: ${{ needs.build.outputs.kernel_release }}
         run: |
           set -euo pipefail
@@ -768,8 +806,10 @@ jobs:
           else
             TAG="build-${GITHUB_REF_NAME}-$(date +%Y%m%d-%H%M%S)"
           fi
-          gh release create "$TAG" "dist/$ZIP" "dist/$MOD_TAR" "dist/${ZIP}.sha256" \
+          NOTES=$(printf 'EscapeV 6.1 Phase 1 Baseline build (%s) for `%s` (`%s`)\n\n- **Kernel zip**: `%s` (%s)\n  - SHA-256: `%s`\n- **Modules archive**: `%s` (%s)\n  - SHA-256: `%s`' \
+            "$KERNEL_RELEASE" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$ZIP" "$ZIP_SIZE" "$ZIP_SHA256" "$MOD_TAR" "$MOD_SIZE" "$MOD_SHA256")
+          gh release create "$TAG" "dist/$ZIP" "dist/$MOD_TAR" \
             --title "$TAG" \
-            --notes "EscapeV 6.1 Phase 1 Baseline build (${KERNEL_RELEASE}) for ${GITHUB_REF_NAME}" \
+            --notes "$NOTES" \
             --target "$GITHUB_SHA" \
-            || gh release upload "$TAG" "dist/$ZIP" "dist/$MOD_TAR" "dist/${ZIP}.sha256" --clobber
+            || gh release upload "$TAG" "dist/$ZIP" "dist/$MOD_TAR" --clobber
