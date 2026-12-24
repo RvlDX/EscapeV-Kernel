@@ -36,17 +36,20 @@ BLOCK=vendor_boot;
 reset_ak;
 
 # vendor_boot install
-split_boot;
+dump_boot;
 
 check_cmdline;
 check_vendor_hals;
+install_vendor_modules;
 
-flash_boot;
+write_boot;
 ## end vendor_boot install
 
 
-# dtbo install
-erase_dtbo;
+# dtbo install (handled by write_boot via dtbo.img if present; fallback to erase_dtbo)
+if [ ! -f "$AKHOME/dtbo.img" -a ! -f "$AKHOME/dtbo" ]; then
+  erase_dtbo;
+fi;
 ## end of dtbo install
 
 ui_print " " "Hope you enjoy using this kernel!";

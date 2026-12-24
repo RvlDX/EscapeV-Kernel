@@ -1,4 +1,5 @@
 androidboot.hardware=qcom
+androidboot.load_modules_parallel=true
 androidboot.init_fatal_reboot_target=recovery
 lpm_levels.sleep_disabled=1
 service_locator.enable=1

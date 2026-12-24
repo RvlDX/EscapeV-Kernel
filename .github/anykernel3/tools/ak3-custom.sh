@@ -41,24 +41,24 @@ check_vendor_hals() {
   if [ $? -eq 0 ]; then
     if grep -qs is_miuicamera_app /vendor/lib/hw/audio.primary.*.so; then
       ui_print " " "Stock Audio HAL detected.";
-      fdtput $AKHOME/dtb /soc/qcom,msm-audio-apr/qcom,q6core-audio/sound qcom,aw88261-model -d;
-      fdtput $AKHOME/dtb /soc/qcom,msm-audio-apr/qcom,q6core-audio/sound qcom,fs1962-model -d;
+      fdtput $AKHOME/dtb /soc/qcom,msm-audio-apr/qcom,q6core-audio/sound qcom,aw88261-model -d 2>/dev/null || true;
+      fdtput $AKHOME/dtb /soc/qcom,msm-audio-apr/qcom,q6core-audio/sound qcom,fs1962-model -d 2>/dev/null || true;
       dtb_patched=1;
     fi;
     if grep -qs displayfeature /vendor/bin/hw/vendor.qti.hardware.display.composer-service; then
       ui_print " " "Stock Display HAL detected.";
-      fdtput $AKHOME/dtb /soc/qcom,mdss_mdp@5e00000/qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid qcom,mdss-pan-physical-width-dimension 695;
-      fdtput $AKHOME/dtb /soc/qcom,mdss_mdp@5e00000/qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid qcom,mdss-pan-physical-height-dimension 1546;
+      fdtput $AKHOME/dtb /soc/qcom,mdss_mdp@5e00000/qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid qcom,mdss-pan-physical-width-dimension 695 2>/dev/null || true;
+      fdtput $AKHOME/dtb /soc/qcom,mdss_mdp@5e00000/qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid qcom,mdss-pan-physical-height-dimension 1546 2>/dev/null || true;
       dtb_patched=1;
     fi;
     if grep -qs -E "board_id=S88006AA1|board_id=S88106BA1" /proc/cmdline && grep -qs pn553 /vendor/etc/libnfc-*.conf; then
       ui_print " " "Stock NFC config detected.";
-      fdtput $AKHOME/dtb /soc/i2c@4c90000/nq@28 compatible qcom,nq-nci-pn557 -t s;
+      fdtput $AKHOME/dtb /soc/i2c@4c90000/nq@28 compatible qcom,nq-nci-pn557 -t s 2>/dev/null || true;
       dtb_patched=1;
     fi;
     if [ -e /vendor/lib64/hw/consumerir.default.so -o -e /vendor/lib64/hw/consumerir.holi.so ]; then
       ui_print " " "Stock IR HAL detected.";
-      fdtput $AKHOME/dtb /soc/spi@4c84000/irled@0 compatible ir-spi-xiaomi -t s;
+      fdtput $AKHOME/dtb /soc/spi@4c84000/irled@0 compatible ir-spi-xiaomi -t s 2>/dev/null || true;
       dtb_patched=1;
     fi;
     if [ -f /vendor/bin/init.kernel.post_boot-blair.sh ]; then
@@ -70,6 +70,20 @@ check_vendor_hals() {
   else
       ui_print " " "Failed to mount /vendor. Using default dtb...";
   fi;
+}
+
+install_vendor_modules() {
+  [ -d "$AKHOME/modules" ] || return 0;
+  local count;
+  count=$(find "$AKHOME/modules" -maxdepth 1 -type f -name '*.ko' | wc -l);
+  [ "$count" -gt 0 ] || return 0;
+  ui_print " " "Installing $count kernel modules into vendor_boot ramdisk...";
+  rm -rf "$RAMDISK/lib/modules";
+  mkdir -p "$RAMDISK/lib/modules";
+  cp -f "$AKHOME/modules/"* "$RAMDISK/lib/modules/";
+  chmod 0755 "$RAMDISK/lib" "$RAMDISK/lib/modules";
+  chmod 0644 "$RAMDISK/lib/modules/"*;
+  ui_print " " "Installed $count modules into /lib/modules.";
 }
 
 erase_dtbo() {

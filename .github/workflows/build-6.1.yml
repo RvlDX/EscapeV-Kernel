@@ -152,15 +152,39 @@ jobs:
 
           make O=out gki_defconfig
 
-          MERGE_FLAGS="-m -r -O out"
-          if [ "$MERGE_BUILTIN" = "1" ]; then
-            MERGE_FLAGS="$MERGE_FLAGS -y"
-          fi
-
-          # shellcheck disable=SC2086
-          scripts/kconfig/merge_config.sh $MERGE_FLAGS out/.config \
+          scripts/kconfig/merge_config.sh -m -r -O out out/.config \
             arch/arm64/configs/vendor/blair_GKI.config \
             arch/arm64/configs/vendor/veux_GKI.config
+
+          if [ "$MERGE_BUILTIN" = "1" ]; then
+            echo "Converting vendor fragment =m options (+ ZRAM/ZSMALLOC) to =y built-in..."
+            python3 - <<'PY'
+          import pathlib, re
+          cfg_path = pathlib.Path("out/.config")
+          frags = [
+              pathlib.Path("arch/arm64/configs/vendor/blair_GKI.config"),
+              pathlib.Path("arch/arm64/configs/vendor/veux_GKI.config"),
+          ]
+          want_y = {"CONFIG_ZRAM", "CONFIG_ZSMALLOC"}
+          for f in frags:
+              for line in f.read_text().splitlines():
+                  m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=m$", line.strip())
+                  if m:
+                      want_y.add(m.group(1))
+          lines = cfg_path.read_text().splitlines()
+          converted = 0
+          out_lines = []
+          for line in lines:
+              m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=m$", line)
+              if m and m.group(1) in want_y:
+                  out_lines.append(f"{m.group(1)}=y")
+                  converted += 1
+              else:
+                  out_lines.append(line)
+          cfg_path.write_text("\n".join(out_lines) + "\n")
+          print(f"Converted {converted} =m options to =y before olddefconfig.")
+          PY
+          fi
 
           scripts/config --file out/.config \
             -d LOCALVERSION_AUTO \
@@ -172,12 +196,31 @@ jobs:
 
           make O=out olddefconfig
 
-          grep -q '^CONFIG_TARGET_PRODUCT_VEUX=y' out/.config
-          grep -q '^CONFIG_ARCH_BLAIR=y' out/.config
-          grep -q '^CONFIG_MODULES=y' out/.config
-          grep -q '^CONFIG_MEMCG=y' out/.config
+          for req in \
+            CONFIG_TARGET_PRODUCT_VEUX=y \
+            CONFIG_ARCH_BLAIR=y \
+            CONFIG_MODULES=y \
+            CONFIG_MEMCG=y; do
+            grep -q "^${req}$" out/.config || { echo "::error::Missing required config: $req"; exit 1; }
+          done
 
-      - name: Build Image, DTBs, and in-tree modules
+          if [ "$MERGE_BUILTIN" = "1" ]; then
+            for req in \
+              CONFIG_COMMON_CLK_QCOM=y \
+              CONFIG_SM_GCC_BLAIR=y \
+              CONFIG_SM_DISPCC_BLAIR=y \
+              CONFIG_PINCTRL_BLAIR=y \
+              CONFIG_SCSI_UFS_QCOM=y \
+              CONFIG_REGULATOR_QTI_FIXED_VOLTAGE=y \
+              CONFIG_REGULATOR_STUB=y \
+              CONFIG_REGULATOR_PROXY_CONSUMER=y \
+              CONFIG_QCOM_PANEL_EVENT_NOTIFIER=y; do
+              grep -q "^${req}$" out/.config || { echo "::error::Expected built-in =y but got: $(grep "^${req%=*}" out/.config || echo unset)"; exit 1; }
+            done
+          fi
+          echo "Remaining =m entries in out/.config: $(grep -c '=m$' out/.config || true)"
+
+      - name: Build Image, DTBs, external techpack DTBOs, and in-tree modules
         id: build_kernel
         run: |
           set -euo pipefail
@@ -186,6 +229,23 @@ jobs:
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
           make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image.gz dtbs modules
+
+          # Build all sm6375-devicetrees techpack DTBO subdirectories (display, graphics, camera, video, wlan, bt, data, dsp)
+          for dt_sub in display graphics camera video wlan bt data dsp; do
+            DT_MOD="arch/arm64/boot/dts/vendor/qcom/${dt_sub}"
+            if [ -f "${DT_MOD}/Kbuild" ]; then
+              echo "=== Building external DTBOs: ${dt_sub} ==="
+              if ! make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" \
+                  KBUILD_DTC_INCLUDE="$PWD/arch/arm64/boot/dts/vendor/qcom $PWD/arch/arm64/boot/dts/vendor/qcom/${dt_sub}" \
+                  dtstree="${DT_MOD}" dtbs; then
+                if [ "$dt_sub" = "display" ] || [ "$dt_sub" = "graphics" ]; then
+                  echo "::error::Critical techpack DTBO build failed: ${dt_sub}"
+                  exit 1
+                fi
+                echo "::warning::Optional techpack DTBO build failed: ${dt_sub}"
+              fi
+            fi
+          done
 
           KERNEL_RELEASE="$(cat out/include/config/kernel.release)"
           echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
@@ -210,6 +270,8 @@ jobs:
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
           MODULES_ROOT="$PWD/../sm6375-modules"
+          RMNET_CORE="$MODULES_ROOT/qcom/opensource/datarmnet/core"
+          RMNET_SHS="$MODULES_ROOT/qcom/opensource/datarmnet-ext/shs"
           EXT_MODULES=(
             "qcom/opensource/mmrm-driver"
             "qcom/opensource/video-driver"
@@ -249,16 +311,95 @@ jobs:
               echo "::warning::Skipping missing module dir: $rel_mod"
               continue
             fi
-            MOD_FLAGS=()
+            MOD_FLAGS=(BOARD_PLATFORM=blair TARGET_BOARD_PLATFORM=blair)
             case "$rel_mod" in
+              "qcom/opensource/mmrm-driver")
+                MOD_FLAGS+=(MMRM_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/video-driver")
+                MOD_FLAGS+=(VIDEO_ROOT="$MOD_PATH" CONFIG_MSM_VIDC_V4L2=m)
+                ;;
+              "qcom/opensource/mm-drivers/hw_fence")
+                MOD_FLAGS+=(MSM_HW_FENCE_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=msm_hw_fence)
+                ;;
+              "qcom/opensource/mm-drivers/sync_fence")
+                MOD_FLAGS+=(SYNC_FENCE_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=sync_fence)
+                ;;
+              "qcom/opensource/mm-drivers/msm_ext_display")
+                MOD_FLAGS+=(MSM_EXT_DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=msm_ext_display)
+                ;;
+              "qcom/opensource/securemsm-kernel")
+                MOD_FLAGS+=(SSG_MODULE_ROOT="$MOD_PATH" SSG_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/camera-kernel")
+                MOD_FLAGS+=(CAMERA_KERNEL_ROOT="$MOD_PATH" KERNEL_ROOT="$PWD" MODNAME=camera)
+                ;;
               "qcom/opensource/display-drivers/msm")
-                MOD_FLAGS+=(DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/display-drivers" CONFIG_DRM_MSM=m)
+                MOD_FLAGS+=(DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/display-drivers" MODNAME=msm_drm CONFIG_DRM_MSM=m)
+                ;;
+              "qcom/opensource/dsp-kernel")
+                MOD_FLAGS+=(DSP_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/audio-kernel-legacy")
+                MOD_FLAGS+=(AUDIO_ROOT="$MOD_PATH" MODNAME=audio_dlkm)
                 ;;
               "qcom/opensource/graphics-kernel")
-                MOD_FLAGS+=(CONFIG_QCOM_KGSL=m BOARD_PLATFORM=blair MODNAME=msm_kgsl KGSL_PATH="$MODULES_ROOT/qcom/opensource/graphics-kernel")
+                MOD_FLAGS+=(CONFIG_QCOM_KGSL=m MODNAME=msm_kgsl KGSL_PATH="$MOD_PATH")
                 ;;
               "qcom/opensource/touch-drivers")
-                MOD_FLAGS+=(TOUCH_ROOT="$MODULES_ROOT/qcom/opensource/touch-drivers" MODNAME=touch_dlkm)
+                MOD_FLAGS+=(TOUCH_ROOT="$MOD_PATH" MODNAME=touch_dlkm)
+                ;;
+              "qcom/opensource/datarmnet-ext/mem")
+                MOD_FLAGS+=(CONFIG_RMNET_MEM=m)
+                ;;
+              "qcom/opensource/datarmnet/core")
+                MOD_FLAGS+=(RMNET_CORE_ROOT="$MOD_PATH" MODNAME=rmnet_core)
+                ;;
+              "qcom/opensource/datarmnet-ext/"*)
+                EXT_SUB="${rel_mod##*/}"
+                EXT_UPPER="$(echo "$EXT_SUB" | tr '[:lower:]' '[:upper:]')"
+                MOD_FLAGS+=(
+                  "CONFIG_RMNET_${EXT_UPPER}=m"
+                  RMNET_CORE_INC_DIR="$RMNET_CORE"
+                  RMNET_CORE_PATH="$RMNET_CORE"
+                  DATARMNET_CORE_PATH="$RMNET_CORE"
+                  RMNET_SHS_INC_DIR="$RMNET_SHS"
+                  RMNET_SHS_PATH="$RMNET_SHS"
+                )
+                ;;
+              "qcom/opensource/wlan/platform")
+                MOD_FLAGS+=(
+                  WLAN_PLATFORM_ROOT="$MOD_PATH"
+                  CONFIG_CNSS_OUT_OF_TREE=y
+                  CONFIG_ICNSS2=m
+                  CONFIG_ICNSS2_QMI=y
+                  CONFIG_ICNSS2_DEBUG=y
+                  CONFIG_CNSS_QMI_SVC=m
+                  CONFIG_WCNSS_MEM_PRE_ALLOC=m
+                  CONFIG_CNSS_UTILS=m
+                  CONFIG_CNSS_GENL=m
+                )
+                ;;
+              "qcom/opensource/wlan/qcacld-3.0/.wlan")
+                MOD_FLAGS+=(
+                  WLAN_ROOT="$MODULES_ROOT/qcom/opensource/wlan/qcacld-3.0"
+                  MODNAME=wlan
+                  CONFIG_QCA_CLD_WLAN=m
+                  CONFIG_QCA_CLD_WLAN_PROFILE=default
+                  CONFIG_IPA_OUT_OF_TREE=y
+                )
+                ;;
+              "qcom/opensource/bt-kernel")
+                MOD_FLAGS+=(
+                  BT_ROOT="$MOD_PATH"
+                  BT_KERNEL_ROOT="$MOD_PATH"
+                  CONFIG_BT_HW_SECURE_DISABLE=y
+                  CONFIG_MSM_BT_POWER=m
+                  CONFIG_BTFM_SLIM=m
+                )
+                ;;
+              "nxp/opensource/driver")
+                MOD_FLAGS+=(NFC_ROOT="$MOD_PATH")
                 ;;
             esac
             echo "=== Building OOT module: $rel_mod ==="
@@ -292,7 +433,15 @@ jobs:
             echo "Failed OOT modules:${FAILED_LIST}"
           fi
 
-      - name: Verify vermagic & first-stage modules coverage
+          # Hard gate: display, GPU, and touchscreen modules MUST exist
+          for must_ko in msm_drm.ko msm_kgsl.ko goodix_core.ko; do
+            if ! find out/modules_staging -type f -name "$must_ko" | grep -q .; then
+              echo "::error::Critical OOT module missing: $must_ko"
+              exit 1
+            fi
+          done
+
+      - name: Verify vermagic & generate flat vendor_boot modules bundle
         run: |
           set -euo pipefail
           KERNEL_RELEASE="${{ steps.build_kernel.outputs.kernel_release }}"
@@ -317,56 +466,201 @@ jobs:
           fi
           echo "Verified $KO_COUNT kernel modules matching release $KERNEL_RELEASE"
 
-          if [ -f "../device_veux/modules/modules.load.first_stage" ]; then
-            MISSING=0
-            while IFS= read -r mod_name; do
-              [[ -z "$mod_name" || "$mod_name" == \#* ]] && continue
-              if ! find out/modules_staging -type f -name "$mod_name" | grep -q .; then
-                echo "::warning::First-stage module not found as .ko (check if built-in): $mod_name"
-                MISSING=$((MISSING + 1))
-              fi
-            done < "../device_veux/modules/modules.load.first_stage"
-            echo "First-stage check finished (not found as .ko: $MISSING)."
-          fi
+          # Stage flat /lib/modules/<krel> so depmod generates flat modules.dep for Android first_stage_init
+          FLAT_ROOT="$PWD/out/ramdisk_modules_root"
+          FLAT_DIR="$FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
+          rm -rf "$FLAT_ROOT"
+          mkdir -p "$FLAT_DIR"
+          while IFS= read -r -d '' ko; do
+            cp -f "$ko" "$FLAT_DIR/$(basename "$ko")"
+          done < <(find out/modules_staging -type f -name '*.ko' -print0)
 
-      - name: Package AnyKernel3 (Image.gz + blair.dtb), dtbo.img & modules archive
+          /usr/sbin/depmod -b "$FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+
+          # Generate ordered modules.load (excluding blocklisted modules)
+          python3 - "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
+          import pathlib, sys
+
+          flat_dir = pathlib.Path(sys.argv[1])
+          dev_mod_dir = pathlib.Path(sys.argv[2])
+          blocklist_file = pathlib.Path(sys.argv[3])
+
+          available = {p.name for p in flat_dir.glob("*.ko")}
+          blocked = set()
+          if blocklist_file.exists():
+              for line in blocklist_file.read_text().splitlines():
+                  parts = line.strip().split()
+                  if len(parts) >= 2 and parts[0] in ("blocklist", "blacklist"):
+                      name = parts[1].replace("-", "_")
+                      blocked.add(name)
+
+          def is_blocked(ko_name: str) -> bool:
+              stem = ko_name[:-3].replace("-", "_")
+              return stem in blocked
+
+          def read_list(path: pathlib.Path):
+              if not path.exists():
+                  return []
+              return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+
+          priority_oot = [
+              "panel_event_notifier.ko",
+              "msm-mmrm.ko",
+              "msm_ext_display.ko",
+              "msm_drm.ko",
+              "msm_kgsl.ko",
+              "goodix_core.ko",
+              "focaltech_tp.ko",
+          ]
+
+          ordered = []
+          seen = set()
+          for src in [
+              read_list(dev_mod_dir / "modules.load.first_stage"),
+              priority_oot,
+              read_list(dev_mod_dir / "modules.load"),
+              sorted(available),
+          ]:
+              for mod in src:
+                  if mod in available and mod not in seen and not is_blocked(mod):
+                      ordered.append(mod)
+                      seen.add(mod)
+
+          (flat_dir / "modules.load").write_text("\n".join(ordered) + ("\n" if ordered else ""))
+          print(f"Generated modules.load with {len(ordered)} modules (available={len(available)}).")
+          PY
+
+          echo "=== First 30 lines of modules.load ==="
+          head -n 30 "$FLAT_DIR/modules.load"
+          echo "=== modules.dep sample ==="
+          grep -E '^(msm_drm|msm_kgsl|goodix_core)\.ko:' "$FLAT_DIR/modules.dep" || true
+          du -sh "$FLAT_DIR"
+
+      - name: Merge full veux DTB, build dummy dtbo.img & package self-contained AnyKernel3 zip
         id: package
         run: |
           set -euo pipefail
           KERNEL_RELEASE="${{ steps.build_kernel.outputs.kernel_release }}"
           DTB_BLAIR="out/arch/arm64/boot/dts/vendor/qcom/blair.dtb"
           DTBO_VEUX="out/arch/arm64/boot/dts/vendor/qcom/veux-sm6375-overlay.dtbo"
-          DTB_MERGED="out/arch/arm64/boot/dts/vendor/qcom/blair-veux-sm6375-overlay.dtb"
+          test -f "$DTB_BLAIR"
+          test -f "$DTBO_VEUX"
 
-          # Build official AOSP dtbo.img (page_size=4096) from veux-sm6375-overlay.dtbo
-          if [ -f "$DTBO_VEUX" ] && [ -f "$DTB_BLAIR" ]; then
-            mkdir -p /tmp/libufdt
-            curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/android14-release/utils/src.tar.gz" \
-              | tar -xz -C /tmp/libufdt mkdtboimg.py
-            python3 /tmp/libufdt/mkdtboimg.py create dtbo.img --page_size=4096 "$DTBO_VEUX"
-            DTB="$DTB_BLAIR"
-            cp "$DTBO_VEUX" "veux-sm6375-overlay.dtbo"
-            echo "Packaged Onefac-style base blair.dtb + dtbo.img"
-          elif [ -f "$DTB_MERGED" ]; then
-            echo "::warning::veux-sm6375-overlay.dtbo or blair.dtb missing; falling back to merged DTB."
-            DTB="$DTB_MERGED"
-          else
-            echo "::error::No usable DTB found."
-            exit 1
-          fi
+          find_dtbo() {
+            local name="$1"
+            local p
+            p="$(find out/arch/arm64/boot/dts/vendor/qcom arch/arm64/boot/dts/vendor/qcom -type f -name "$name" 2>/dev/null | head -n1 || true)"
+            echo "$p"
+          }
 
+          # Apply base-level blair techpack overlays, then veux board overlays in dependency order
+          CUR_DTB="out/veux-full-merged.dtb"
+          cp -f "$DTB_BLAIR" "$CUR_DTB"
+
+          BASE_OVERLAYS=(
+            "blair-sde.dtbo"
+            "blair-gpu.dtbo"
+            "blair-camera.dtbo"
+            "blair-vidc.dtbo"
+            "blair-cnss.dtbo"
+            "blair-bt.dtbo"
+            "blair-ipa.dtbo"
+            "blair-dsp.dtbo"
+          )
+          BOARD_OVERLAYS=(
+            "veux-sm6375-overlay.dtbo"
+            "veux-sde-display-overlay.dtbo"
+            "veux-camera-sensor.dtbo"
+          )
+
+          apply_overlay() {
+            local ov_name="$1"
+            local required="$2"
+            local ov_path
+            ov_path="$(find_dtbo "$ov_name")"
+            if [ -z "$ov_path" ]; then
+              if [ "$required" = "1" ]; then
+                echo "::error::Required DTBO not found: $ov_name"
+                exit 1
+              fi
+              echo "::warning::Optional DTBO not found (skipping): $ov_name"
+              return 0
+            fi
+            echo "Applying overlay: $ov_path"
+            fdtoverlay -i "$CUR_DTB" -o "${CUR_DTB}.next" "$ov_path"
+            mv -f "${CUR_DTB}.next" "$CUR_DTB"
+          }
+
+          for ov in "${BASE_OVERLAYS[@]}"; do
+            req=0
+            [ "$ov" = "blair-sde.dtbo" ] || [ "$ov" = "blair-gpu.dtbo" ] && req=1
+            apply_overlay "$ov" "$req"
+          done
+          for ov in "${BOARD_OVERLAYS[@]}"; do
+            req=0
+            [ "$ov" = "veux-sm6375-overlay.dtbo" ] || [ "$ov" = "veux-sde-display-overlay.dtbo" ] && req=1
+            apply_overlay "$ov" "$req"
+          done
+
+          # Hard gate: verify merged DTB contains display splash reservation, MDP, panel, GPU, touch
+          dtc -I dtb -O dts -o out/veux-full-merged.dts "$CUR_DTB" 2>/dev/null
+          for sym in \
+            'cont_splash_region' \
+            'mdss_mdp' \
+            'qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid' \
+            'display_panel_avdd' \
+            'kgsl-3d0' \
+            'goodix'; do
+            if ! grep -q "$sym" out/veux-full-merged.dts; then
+              echo "::error::Merged veux DTB is missing required node/property: $sym"
+              exit 1
+            fi
+          done
+          echo "Verified merged veux DTB ($(stat -c%s "$CUR_DTB") bytes) contains display, splash, GPU, and touch nodes."
+
+          # Build valid minimal veux dummy dtbo.img (matching working 5.4 dtbo structure so ABL never applies stale overlays)
+          cat > out/veux-dummy-overlay.dts <<'EOF'
+          /dts-v1/;
+          /plugin/;
+
+          / {
+          	model = "Qualcomm Technologies, Inc. VEUX QRD NOPMI";
+          	compatible = "qcom,blair-qrd", "qcom,blair", "qcom,qrd";
+          	qcom,msm-id = <507 0x10000>;
+          	qcom,board-id = <0x1000B 0>;
+          	fragment@0 {
+          		target-path = "/";
+          		__overlay__ { };
+          	};
+          };
+          EOF
+          dtc -@ -I dts -O dtb -o out/veux-dummy-overlay.dtbo out/veux-dummy-overlay.dts
+          mkdir -p /tmp/libufdt
+          curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/android14-release/utils/src.tar.gz" \
+            | tar -xz -C /tmp/libufdt mkdtboimg.py
+          python3 /tmp/libufdt/mkdtboimg.py create dtbo.img --page_size=4096 out/veux-dummy-overlay.dtbo
+
+          # Package single self-contained AnyKernel3 zip (Image.gz + full merged dtb + dtbo.img + /lib/modules)
+          FLAT_DIR="$PWD/out/ramdisk_modules_root/lib/modules/$KERNEL_RELEASE"
           WORK=ak3
           rm -rf "$WORK"
           cp -a .github/anykernel3 "$WORK"
           cp out/arch/arm64/boot/Image.gz "$WORK/Image.gz"
-          cp "$DTB" "$WORK/dtb"
+          cp "$CUR_DTB" "$WORK/dtb"
+          cp dtbo.img "$WORK/dtbo.img"
+          mkdir -p "$WORK/modules"
+          cp -f "$FLAT_DIR"/*.ko "$WORK/modules/"
+          for meta in modules.load modules.dep modules.softdep modules.alias; do
+            [ -f "$FLAT_DIR/$meta" ] && cp -f "$FLAT_DIR/$meta" "$WORK/modules/"
+          done
+          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) .ko modules inside AnyKernel3 zip."
+
           sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE}) - hiro|" "$WORK/anykernel.sh"
-          sed -i 's|^erase_dtbo;|#erase_dtbo;  # flash dtbo.img explicitly via fastboot|' "$WORK/anykernel.sh"
 
           find "$WORK" -type d -exec chmod 0775 {} +
           find "$WORK" -type f -exec chmod 0664 {} +
           for f in Image.gz anykernel.sh META-INF/com/google/android/update-binary \
-                   tools/ak3-core.sh tools/busybox tools/fdtput tools/magiskboot; do
+                   tools/ak3-core.sh tools/ak3-custom.sh tools/busybox tools/fdtput tools/magiskboot; do
             [ -f "$WORK/$f" ] && chmod 0775 "$WORK/$f"
           done
 
@@ -376,16 +670,12 @@ jobs:
 
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
           tar -C out/modules_staging -czf "$MOD_TAR" .
-          if [ -f dtbo.img ]; then
-            sha256sum "$ZIP" dtbo.img "$MOD_TAR" | tee "${ZIP}.sha256"
-          else
-            sha256sum "$ZIP" "$MOD_TAR" | tee "${ZIP}.sha256"
-          fi
+          sha256sum "$ZIP" dtbo.img "$MOD_TAR" | tee "${ZIP}.sha256"
 
           echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
           echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${ZIP%.zip}" >> "$GITHUB_OUTPUT"
-          ls -lh "$ZIP" "$MOD_TAR" dtbo.img 2>/dev/null || ls -lh "$ZIP" "$MOD_TAR"
+          ls -lh "$ZIP" "$MOD_TAR" dtbo.img
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -396,7 +686,6 @@ jobs:
             ${{ steps.package.outputs.modules_archive }}
             ${{ steps.package.outputs.zip_name }}.sha256
             dtbo.img
-            veux-sm6375-overlay.dtbo
 
   release:
     needs: build
