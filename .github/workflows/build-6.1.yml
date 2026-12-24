@@ -185,15 +185,15 @@ jobs:
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
+          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image.gz dtbs modules
 
           KERNEL_RELEASE="$(cat out/include/config/kernel.release)"
           echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
 
-          IMAGE_BYTES=$(stat -c%s out/arch/arm64/boot/Image)
+          IMAGE_BYTES=$(stat -c%s out/arch/arm64/boot/Image.gz)
           IMAGE_MIB=$(( (IMAGE_BYTES + 1048575) / 1048576 ))
           echo "Kernel release: $KERNEL_RELEASE"
-          echo "Image size    : ${IMAGE_MIB} MiB (${IMAGE_BYTES} bytes)"
+          echo "Image.gz size : ${IMAGE_MIB} MiB (${IMAGE_BYTES} bytes)"
           if [ "$IMAGE_MIB" -ge 48 ]; then
             echo "::warning::Image size (${IMAGE_MIB} MiB) is at or above the 48 MiB bootloader ceiling."
           fi
@@ -329,36 +329,43 @@ jobs:
             echo "First-stage check finished (not found as .ko: $MISSING)."
           fi
 
-      - name: Package AnyKernel3 & modules archive
+      - name: Package AnyKernel3 (Image.gz + blair.dtb), dtbo.img & modules archive
         id: package
         run: |
           set -euo pipefail
           KERNEL_RELEASE="${{ steps.build_kernel.outputs.kernel_release }}"
-          DTB_VEUX="out/arch/arm64/boot/dts/vendor/qcom/blair-veux-sm6375-overlay.dtb"
-          DTBO_VEUX="out/arch/arm64/boot/dts/vendor/qcom/veux-sm6375-overlay.dtbo"
           DTB_BLAIR="out/arch/arm64/boot/dts/vendor/qcom/blair.dtb"
+          DTBO_VEUX="out/arch/arm64/boot/dts/vendor/qcom/veux-sm6375-overlay.dtbo"
+          DTB_MERGED="out/arch/arm64/boot/dts/vendor/qcom/blair-veux-sm6375-overlay.dtb"
 
-          if [ -f "$DTB_VEUX" ]; then
-            DTB="$DTB_VEUX"
-          elif [ -f "$DTB_BLAIR" ]; then
-            echo "::warning::blair-veux-sm6375-overlay.dtb not found; falling back to blair.dtb."
+          # Build official AOSP dtbo.img (page_size=4096) from veux-sm6375-overlay.dtbo
+          if [ -f "$DTBO_VEUX" ] && [ -f "$DTB_BLAIR" ]; then
+            mkdir -p /tmp/libufdt
+            curl -fsSL "https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/android14-release/utils/src.tar.gz" \
+              | tar -xz -C /tmp/libufdt mkdtboimg.py
+            python3 /tmp/libufdt/mkdtboimg.py create dtbo.img --page_size=4096 "$DTBO_VEUX"
             DTB="$DTB_BLAIR"
+            cp "$DTBO_VEUX" "veux-sm6375-overlay.dtbo"
+            echo "Packaged Onefac-style base blair.dtb + dtbo.img"
+          elif [ -f "$DTB_MERGED" ]; then
+            echo "::warning::veux-sm6375-overlay.dtbo or blair.dtb missing; falling back to merged DTB."
+            DTB="$DTB_MERGED"
           else
-            echo "::error::Neither blair-veux-sm6375-overlay.dtb nor blair.dtb was built."
+            echo "::error::No usable DTB found."
             exit 1
           fi
 
           WORK=ak3
           rm -rf "$WORK"
           cp -a .github/anykernel3 "$WORK"
-          cp out/arch/arm64/boot/Image "$WORK/Image"
+          cp out/arch/arm64/boot/Image.gz "$WORK/Image.gz"
           cp "$DTB" "$WORK/dtb"
           sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE}) - hiro|" "$WORK/anykernel.sh"
-          sed -i 's|^erase_dtbo;|#erase_dtbo;  # disabled for Phase 1 baseline safety|' "$WORK/anykernel.sh"
+          sed -i 's|^erase_dtbo;|#erase_dtbo;  # flash dtbo.img explicitly via fastboot|' "$WORK/anykernel.sh"
 
           find "$WORK" -type d -exec chmod 0775 {} +
           find "$WORK" -type f -exec chmod 0664 {} +
-          for f in Image anykernel.sh META-INF/com/google/android/update-binary \
+          for f in Image.gz anykernel.sh META-INF/com/google/android/update-binary \
                    tools/ak3-core.sh tools/busybox tools/fdtput tools/magiskboot; do
             [ -f "$WORK/$f" ] && chmod 0775 "$WORK/$f"
           done
@@ -369,13 +376,16 @@ jobs:
 
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
           tar -C out/modules_staging -czf "$MOD_TAR" .
-          [ -f "$DTBO_VEUX" ] && cp "$DTBO_VEUX" "veux-sm6375-overlay.dtbo"
-          sha256sum "$ZIP" "$MOD_TAR" | tee "${ZIP}.sha256"
+          if [ -f dtbo.img ]; then
+            sha256sum "$ZIP" dtbo.img "$MOD_TAR" | tee "${ZIP}.sha256"
+          else
+            sha256sum "$ZIP" "$MOD_TAR" | tee "${ZIP}.sha256"
+          fi
 
           echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
           echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${ZIP%.zip}" >> "$GITHUB_OUTPUT"
-          ls -lh "$ZIP" "$MOD_TAR"
+          ls -lh "$ZIP" "$MOD_TAR" dtbo.img 2>/dev/null || ls -lh "$ZIP" "$MOD_TAR"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -385,6 +395,7 @@ jobs:
             ${{ steps.package.outputs.zip_name }}
             ${{ steps.package.outputs.modules_archive }}
             ${{ steps.package.outputs.zip_name }}.sha256
+            dtbo.img
             veux-sm6375-overlay.dtbo
 
   release:
