@@ -196,6 +196,21 @@ out:
 
 out_unlock:
     mutex_unlock(&allowlist_mutex);
+#ifdef CONFIG_KSU_SUSFS
+    if (!result && profile->allow_su && profile->curr_uid != KSU_APP_PROFILE_PRESERVE_UID) {
+        struct task_struct *proc, *thr;
+
+        rcu_read_lock();
+        for_each_process_thread(proc, thr) {
+            if (task_uid(thr).val == (uid_t)profile->curr_uid) {
+                clear_tsk_thread_flag(thr, TIF_PROC_NO_SU);
+                clear_tsk_thread_flag(thr, TIF_PROC_UMOUNTED);
+                clear_tsk_thread_flag(thr, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT);
+            }
+        }
+        rcu_read_unlock();
+    }
+#endif
     return result;
 }
 
@@ -250,7 +265,7 @@ bool ksu_uid_should_umount(uid_t uid)
 {
     struct app_profile *profile;
     bool res;
-    if (likely(ksu_is_manager_appid_valid()) && unlikely(ksu_get_manager_appid() == uid % PER_USER_RANGE)) {
+    if (unlikely(is_uid_manager(uid))) {
         // we should not umount on manager!
         return false;
     }
@@ -354,8 +369,9 @@ bool ksu_get_allow_list(int *array, u16 length, u16 *out_length, u16 *out_total,
     return true;
 }
 
-// TODO: move to kernel thread or work queue
-static void do_persistent_allow_list(struct callback_head *_cb)
+static DEFINE_MUTEX(allowlist_save_mutex);
+
+static void do_persistent_allow_list_work(struct work_struct *work)
 {
     u32 magic = FILE_MAGIC;
     u32 version = FILE_FORMAT_VERSION;
@@ -363,6 +379,10 @@ static void do_persistent_allow_list(struct callback_head *_cb)
     loff_t off = 0;
     int i;
 
+    if (!ksu_cred)
+        return;
+
+    mutex_lock(&allowlist_save_mutex);
     const struct cred *saved = override_creds(ksu_cred);
     struct file *fp = filp_open(KERNEL_SU_ALLOWLIST, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (IS_ERR(fp)) {
@@ -383,43 +403,27 @@ static void do_persistent_allow_list(struct callback_head *_cb)
 
     mutex_lock(&allowlist_mutex);
     hash_for_each (allow_list, i, p, list) {
-        kernel_write(fp, &p->profile, sizeof(p->profile), &off);
+        if (kernel_write(fp, &p->profile, sizeof(p->profile), &off) != sizeof(p->profile)) {
+            pr_err("save_allow_list write profile failed.\n");
+            break;
+        }
     }
     mutex_unlock(&allowlist_mutex);
+
+    vfs_fsync(fp, 0);
 
 close_file:
     filp_close(fp, 0);
 out:
     revert_creds(saved);
-    kfree(_cb);
+    mutex_unlock(&allowlist_save_mutex);
 }
+
+static DECLARE_WORK(persistent_allow_list_work, do_persistent_allow_list_work);
 
 void ksu_persistent_allow_list(void)
 {
-    struct task_struct *tsk;
-
-    rcu_read_lock();
-    tsk = get_pid_task(find_vpid(1), PIDTYPE_PID);
-    if (!tsk) {
-        rcu_read_unlock();
-        pr_err("save_allow_list find init task err\n");
-        return;
-    }
-    rcu_read_unlock();
-
-    struct callback_head *cb = kzalloc(sizeof(struct callback_head), GFP_KERNEL);
-    if (!cb) {
-        pr_err("save_allow_list alloc cb err\b");
-        goto put_task;
-    }
-    cb->func = do_persistent_allow_list;
-    if (task_work_add(tsk, cb, TWA_RESUME)) {
-        kfree(cb);
-        pr_warn("save_allow_list add task_work failed\n");
-    }
-
-put_task:
-    put_task_struct(tsk);
+    schedule_work(&persistent_allow_list_work);
 }
 
 static void migrate_profile(u32 version, struct app_profile *profile)
@@ -557,6 +561,8 @@ void __exit ksu_allowlist_exit(void)
     struct perm_data *np = NULL;
     struct hlist_node *tmp;
     int i;
+
+    flush_work(&persistent_allow_list_work);
 
     // free allowlist
     mutex_lock(&allowlist_mutex);
