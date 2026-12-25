@@ -248,12 +248,18 @@ void track_throne(bool prune_only)
     struct list_head uid_list;
     INIT_LIST_HEAD(&uid_list);
 
+    bool parse_ok = true;
     char chr = 0;
     loff_t pos = 0;
     loff_t line_start = 0;
     char buf[KSU_MAX_PACKAGE_NAME];
     for (;;) {
         ssize_t count = kernel_read(fp, &chr, sizeof(chr), &pos);
+        if (count < 0) {
+            pr_err("update_uid: read err: %zd\n", count);
+            parse_ok = false;
+            break;
+        }
         if (count != sizeof(chr))
             break;
         if (chr != '\n')
@@ -261,12 +267,22 @@ void track_throne(bool prune_only)
 
         count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
         if (count <= 0) {
+            pr_err("update_uid: line read err: %zd\n", count);
+            parse_ok = false;
             break;
         }
         buf[count] = '\0';
+        line_start = pos;
+
+        char *nl = strchr(buf, '\n');
+        if (nl)
+            *nl = '\0';
+        if (buf[0] == '\0')
+            continue;
 
         struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
         if (!data) {
+            parse_ok = false;
             filp_close(fp, 0);
             goto out;
         }
@@ -275,9 +291,10 @@ void track_throne(bool prune_only)
         const char *delim = " ";
         char *package = strsep(&tmp, delim);
         char *uid = strsep(&tmp, delim);
-        if (!uid || !package) {
+        if (!uid || !package || !package[0] || !uid[0]) {
             kfree(data);
             pr_err("update_uid: package or uid is NULL!\n");
+            parse_ok = false;
             break;
         }
 
@@ -285,15 +302,20 @@ void track_throne(bool prune_only)
         if (kstrtou32(uid, 10, &res)) {
             kfree(data);
             pr_err("update_uid: uid parse err\n");
+            parse_ok = false;
             break;
         }
         data->uid = res;
-        strncpy(data->package, package, KSU_MAX_PACKAGE_NAME);
+        strscpy(data->package, package, sizeof(data->package));
         list_add_tail(&data->list, &uid_list);
-        // reset line start
-        line_start = pos;
     }
     filp_close(fp, 0);
+
+    if (!parse_ok || list_empty(&uid_list)) {
+        pr_warn("track_throne: incomplete packages.list read (parse_ok=%d, empty=%d), skip prune!\n",
+                parse_ok, list_empty(&uid_list));
+        goto out;
+    }
 
     // now update uid list
     struct uid_data *np;
