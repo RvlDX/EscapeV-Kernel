@@ -213,7 +213,7 @@ int fuse_passthrough_open(struct fuse_dev *fud, u32 lower_fd)
 	}
 
 	if (!passthrough_filp->f_op->read_iter ||
-	    !((passthrough_filp->f_path.mnt->mnt_flags | MNT_READONLY) ||
+	    !((passthrough_filp->f_path.mnt->mnt_flags & MNT_READONLY) ||
 	       passthrough_filp->f_op->write_iter)) {
 		pr_err("FUSE: passthrough file misses file operations.\n");
 		res = -EBADF;
@@ -228,7 +228,7 @@ int fuse_passthrough_open(struct fuse_dev *fud, u32 lower_fd)
 		goto err_free_file;
 	}
 
-	passthrough = kmalloc(sizeof(struct fuse_passthrough), GFP_KERNEL);
+	passthrough = kzalloc(sizeof(struct fuse_passthrough), GFP_KERNEL);
 	if (!passthrough) {
 		res = -ENOMEM;
 		goto err_free_file;
@@ -236,6 +236,7 @@ int fuse_passthrough_open(struct fuse_dev *fud, u32 lower_fd)
 
 	passthrough->filp = passthrough_filp;
 	passthrough->cred = prepare_creds();
+	passthrough->backing = NULL;
 
 	idr_preload(GFP_KERNEL);
 	spin_lock(&fc->passthrough_req_lock);
@@ -255,21 +256,257 @@ err_free_file:
 	return res;
 }
 
+static void fuse_backing_free(struct rcu_head *rcu)
+{
+	struct fuse_backing *fb = container_of(rcu, struct fuse_backing, rcu);
+
+	if (fb->file)
+		fput(fb->file);
+	if (fb->cred)
+		put_cred(fb->cred);
+	kfree(fb);
+}
+
+static struct fuse_backing *fuse_backing_get(struct fuse_backing *fb)
+{
+	if (fb && refcount_inc_not_zero(&fb->count))
+		return fb;
+	return NULL;
+}
+
+static void fuse_backing_put(struct fuse_backing *fb)
+{
+	if (fb && refcount_dec_and_test(&fb->count))
+		call_rcu(&fb->rcu, fuse_backing_free);
+}
+
+int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)
+{
+	struct file *file;
+	struct fuse_backing *fb;
+	unsigned int max_depth;
+	int res;
+
+	if (!fc->passthrough_ext)
+		return -EPERM;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (map->flags || map->padding)
+		return -EINVAL;
+
+	file = fget(map->fd);
+	if (!file)
+		return -EBADF;
+
+	if (!file->f_op->read_iter ||
+	    !((file->f_path.mnt->mnt_flags & MNT_READONLY) ||
+	      file->f_op->write_iter)) {
+		res = -EBADF;
+		goto err_fput;
+	}
+
+	max_depth = fc->max_stack_depth ?
+		min_t(unsigned int, fc->max_stack_depth, FILESYSTEM_MAX_STACK_DEPTH) :
+		FILESYSTEM_MAX_STACK_DEPTH;
+	if (file_inode(file)->i_sb->s_stack_depth >= max_depth) {
+		res = -EINVAL;
+		goto err_fput;
+	}
+
+	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
+	if (!fb) {
+		res = -ENOMEM;
+		goto err_fput;
+	}
+
+	fb->file = file;
+	fb->cred = prepare_creds();
+	if (!fb->cred) {
+		kfree(fb);
+		res = -ENOMEM;
+		goto err_fput;
+	}
+	refcount_set(&fb->count, 1);
+
+	idr_preload(GFP_KERNEL);
+	spin_lock(&fc->backing_lock);
+	res = idr_alloc(&fc->backing_files_map, fb, 1, 0, GFP_ATOMIC);
+	spin_unlock(&fc->backing_lock);
+	idr_preload_end();
+
+	if (res > 0)
+		return res;
+
+	fuse_backing_put(fb);
+	return res;
+
+err_fput:
+	fput(file);
+	return res;
+}
+
+int fuse_backing_close(struct fuse_conn *fc, int backing_id)
+{
+	struct fuse_backing *fb;
+
+	if (!fc->passthrough_ext)
+		return -EPERM;
+	if (backing_id <= 0)
+		return -EINVAL;
+
+	spin_lock(&fc->backing_lock);
+	fb = idr_remove(&fc->backing_files_map, backing_id);
+	spin_unlock(&fc->backing_lock);
+
+	if (!fb)
+		return -ENOENT;
+
+	fuse_backing_put(fb);
+	return 0;
+}
+
+static int fuse_backing_free_cb(int id, void *p, void *data)
+{
+	fuse_backing_put((struct fuse_backing *)p);
+	return 0;
+}
+
+void fuse_backing_files_free(struct fuse_conn *fc)
+{
+	idr_for_each(&fc->backing_files_map, fuse_backing_free_cb, NULL);
+	idr_destroy(&fc->backing_files_map);
+}
+
+int fuse_passthrough_fsync(struct file *file, loff_t start, loff_t end,
+			   int datasync)
+{
+	struct fuse_file *ff = file->private_data;
+	struct file *passthrough_filp = ff->passthrough.filp;
+	const struct cred *old_cred;
+	int ret;
+
+	old_cred = override_creds(ff->passthrough.cred);
+	ret = vfs_fsync_range(passthrough_filp, start, end, datasync);
+	revert_creds(old_cred);
+	return ret;
+}
+
+ssize_t fuse_passthrough_splice_read(struct file *in, loff_t *ppos,
+				     struct pipe_inode_info *pipe, size_t len,
+				     unsigned int flags)
+{
+	struct fuse_file *ff = in->private_data;
+	struct file *passthrough_filp;
+	const struct cred *old_cred;
+	ssize_t ret;
+
+	if (!ff || !ff->passthrough.filp)
+		return generic_file_splice_read(in, ppos, pipe, len, flags);
+
+	passthrough_filp = ff->passthrough.filp;
+	if (!passthrough_filp->f_op->splice_read)
+		return generic_file_splice_read(in, ppos, pipe, len, flags);
+
+	old_cred = override_creds(ff->passthrough.cred);
+	ret = passthrough_filp->f_op->splice_read(passthrough_filp, ppos,
+						  pipe, len, flags);
+	revert_creds(old_cred);
+	if (ret > 0)
+		fuse_file_accessed(in, passthrough_filp);
+	return ret;
+}
+
+ssize_t fuse_passthrough_splice_write(struct pipe_inode_info *pipe,
+				      struct file *out, loff_t *ppos,
+				      size_t len, unsigned int flags)
+{
+	struct fuse_file *ff = out->private_data;
+	struct inode *fuse_inode = file_inode(out);
+	struct file *passthrough_filp;
+	const struct cred *old_cred;
+	ssize_t ret;
+
+	if (!ff || !ff->passthrough.filp)
+		return iter_file_splice_write(pipe, out, ppos, len, flags);
+
+	passthrough_filp = ff->passthrough.filp;
+	if (!passthrough_filp->f_op->splice_write)
+		return iter_file_splice_write(pipe, out, ppos, len, flags);
+
+	inode_lock(fuse_inode);
+	fuse_copyattr(out, passthrough_filp);
+	old_cred = override_creds(ff->passthrough.cred);
+	ret = passthrough_filp->f_op->splice_write(pipe, passthrough_filp,
+						   ppos, len, flags);
+	revert_creds(old_cred);
+	if (ret > 0)
+		fuse_copyattr(out, passthrough_filp);
+	inode_unlock(fuse_inode);
+	return ret;
+}
+
+ssize_t fuse_passthrough_copy_file_range(struct file *file_in, loff_t pos_in,
+					 struct file *file_out, loff_t pos_out,
+					 size_t len, unsigned int flags)
+{
+	struct fuse_file *ff_in = file_in->private_data;
+	struct fuse_file *ff_out = file_out->private_data;
+	struct inode *fuse_inode = file_inode(file_out);
+	const struct cred *old_cred;
+	ssize_t ret;
+
+	if (!ff_in || !ff_out ||
+	    !ff_in->passthrough.filp || !ff_out->passthrough.filp)
+		return -EOPNOTSUPP;
+
+	inode_lock(fuse_inode);
+	old_cred = override_creds(ff_out->passthrough.cred);
+	ret = vfs_copy_file_range(ff_in->passthrough.filp, pos_in,
+				  ff_out->passthrough.filp, pos_out,
+				  len, flags);
+	revert_creds(old_cred);
+	if (ret > 0) {
+		fuse_file_accessed(file_in, ff_in->passthrough.filp);
+		fuse_copyattr(file_out, ff_out->passthrough.filp);
+	}
+	inode_unlock(fuse_inode);
+	return ret;
+}
+
 int fuse_passthrough_setup(struct fuse_conn *fc, struct fuse_file *ff,
 			   struct fuse_open_out *openarg)
 {
 	struct fuse_passthrough *passthrough;
-	int passthrough_fh = openarg->passthrough_fh;
+
+	if ((openarg->open_flags & FOPEN_PASSTHROUGH) && fc->passthrough_ext) {
+		struct fuse_backing *fb;
+		int backing_id = openarg->backing_id;
+
+		if (backing_id <= 0)
+			return -EINVAL;
+
+		spin_lock(&fc->backing_lock);
+		fb = fuse_backing_get(idr_find(&fc->backing_files_map,
+					       backing_id));
+		spin_unlock(&fc->backing_lock);
+		if (!fb)
+			return -ENOENT;
+
+		ff->passthrough.backing = fb;
+		ff->passthrough.filp = fb->file;
+		ff->passthrough.cred = fb->cred;
+		return 0;
+	}
 
 	if (!fc->passthrough)
 		return -EPERM;
 
 	/* Default case, passthrough is not requested */
-	if (passthrough_fh <= 0)
+	if (openarg->passthrough_fh <= 0)
 		return -EINVAL;
 
 	spin_lock(&fc->passthrough_req_lock);
-	passthrough = idr_remove(&fc->passthrough_req, passthrough_fh);
+	passthrough = idr_remove(&fc->passthrough_req, openarg->passthrough_fh);
 	spin_unlock(&fc->passthrough_req_lock);
 
 	if (!passthrough)
@@ -283,6 +520,13 @@ int fuse_passthrough_setup(struct fuse_conn *fc, struct fuse_file *ff,
 
 void fuse_passthrough_release(struct fuse_passthrough *passthrough)
 {
+	if (passthrough->backing) {
+		fuse_backing_put(passthrough->backing);
+		passthrough->backing = NULL;
+		passthrough->filp = NULL;
+		passthrough->cred = NULL;
+		return;
+	}
 	if (passthrough->filp) {
 		fput(passthrough->filp);
 		passthrough->filp = NULL;

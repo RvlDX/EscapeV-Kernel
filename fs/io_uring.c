@@ -3926,11 +3926,25 @@ err:
  * ring size, we return the actual sq/cq ring sizes (among other things) in the
  * params structure passed in.
  */
+int sysctl_io_uring_disabled __read_mostly;
+int sysctl_io_uring_group __read_mostly = -1;
+
 static long io_uring_setup(u32 entries, struct io_uring_params __user *params)
 {
 	struct io_uring_params p;
 	long ret;
 	int i;
+
+	if (sysctl_io_uring_disabled) {
+		if (sysctl_io_uring_disabled == 2)
+			return -EPERM;
+		if (sysctl_io_uring_group == -1 ||
+		    !in_group_p(make_kgid(current_user_ns(),
+					  sysctl_io_uring_group))) {
+			if (!capable(CAP_SYS_ADMIN))
+				return -EPERM;
+		}
+	}
 
 	if (copy_from_user(&p, params, sizeof(p)))
 		return -EFAULT;

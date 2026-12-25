@@ -242,6 +242,8 @@ static inline void erofs_cpu_hotplug_destroy(void) {}
 
 void z_erofs_exit_zip_subsystem(void)
 {
+	z_erofs_zstd_exit();
+	z_erofs_deflate_exit();
 	erofs_cpu_hotplug_destroy();
 	erofs_destroy_percpu_workers();
 	destroy_workqueue(z_erofs_workqueue);
@@ -269,8 +271,20 @@ int __init z_erofs_init_zip_subsystem(void)
 	err = erofs_cpu_hotplug_init();
 	if (err < 0)
 		goto out_error_cpuhp_init;
-	return err;
 
+	err = z_erofs_deflate_init();
+	if (err)
+		goto out_error_deflate_init;
+
+	err = z_erofs_zstd_init();
+	if (err)
+		goto out_error_zstd_init;
+	return 0;
+
+out_error_zstd_init:
+	z_erofs_deflate_exit();
+out_error_deflate_init:
+	erofs_cpu_hotplug_destroy();
 out_error_cpuhp_init:
 	erofs_destroy_percpu_workers();
 out_error_pcpu_worker:
@@ -618,7 +632,7 @@ static int z_erofs_register_collection(struct z_erofs_collector *clt,
 			Z_EROFS_PCLUSTER_FULL_LENGTH : 0);
 
 	if (map->m_flags & EROFS_MAP_ZIPPED)
-		pcl->algorithmformat = Z_EROFS_COMPRESSION_LZ4;
+		pcl->algorithmformat = map->m_algorithmformat;
 	else
 		pcl->algorithmformat = Z_EROFS_COMPRESSION_SHIFTED;
 
