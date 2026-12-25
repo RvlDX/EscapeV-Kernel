@@ -5,9 +5,8 @@
 void ksu_adb_root_init(void);
 void ksu_adb_root_exit(void);
 #else
-
-#define ksu_adb_root_execve(...) do { } while (0)
-
+void ksu_adb_root_init(void) { } // no-op
+void ksu_adb_root_exit(void) { } // no-op
 #endif
 
 #endif
