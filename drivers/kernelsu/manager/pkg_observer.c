@@ -20,6 +20,9 @@ static void ksu_track_throne_tw_func(struct callback_head *cb)
     if (current->flags & PF_EXITING)
         return;
     track_throne(false);
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)
+    susfs_parse_sus_path_app_strings();
+#endif
 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
     // Renew the priority uid bitmap filter
     susfs_parse_priority_app_strings();
@@ -46,6 +49,12 @@ static void ksu_defer_track_throne(void)
     }
     pr_warn("defer track_throne failed, run it inline\n");
     track_throne(false);
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)
+    susfs_parse_sus_path_app_strings();
+#endif
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+    susfs_parse_priority_app_strings();
+#endif
 }
 static KSU_DECL_FSNOTIFY_OPS(ksu_handle_generic_event)
 {

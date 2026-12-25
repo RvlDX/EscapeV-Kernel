@@ -193,6 +193,14 @@ struct ksu_hook_type_cmd {
     char hook_type[32]; // Output: hook type string
 };
 
+struct ksu_susfs_version_cmd {
+    char version[32]; // Output: SUSFS version string (MidoriSU compat)
+};
+
+struct ksu_driver_name_cmd {
+    char name[32]; // Output: driver name string (MidoriSU compat)
+};
+
 /* IOCTL command definitions */
 DECLARE(__u32, KSU_IOCTL_GRANT_ROOT, _IOC(_IOC_NONE, 'K', 1, 0));
 DECLARE(__u32, KSU_IOCTL_GET_INFO, _IOR('K', 2, struct ksu_get_info_cmd));
@@ -225,5 +233,7 @@ DECLARE(__u32, KSU_IOCTL_LOOKUP_SYMBOLS, _IOW('K', 22, struct ksu_lookup_symbols
 // Other IOCTL command definitions
 DECLARE(__u32, KSU_IOCTL_GET_FULL_VERSION, _IOC(_IOC_READ, 'K', 100, 0));
 DECLARE(__u32, KSU_IOCTL_HOOK_TYPE, _IOC(_IOC_READ, 'K', 101, 0));
+DECLARE(__u32, KSU_IOCTL_SUSFS_VERSION, _IOC(_IOC_READ, 'K', 102, 0));
+DECLARE(__u32, KSU_IOCTL_DRIVER_NAME, _IOC(_IOC_READ, 'K', 104, 0));
 
 #endif

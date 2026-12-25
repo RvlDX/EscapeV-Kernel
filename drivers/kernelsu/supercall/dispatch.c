@@ -432,6 +432,11 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
         case CMD_SUSFS_ADD_SUS_PATH_LOOP:
             susfs_add_sus_path_loop(arg);
             return 0;
+#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER
+        case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:
+            susfs_set_sus_path_uid_filter(arg);
+            return 0;
+#endif // #ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
          case CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS:
@@ -704,6 +709,39 @@ static int do_get_hook_type(void __user *arg)
 
     if (copy_to_user(arg, &cmd, sizeof(cmd))) {
         pr_err("get_hook_type: copy_to_user failed\n");
+        return -EFAULT;
+    }
+
+    return 0;
+}
+
+// 102. SUSFS_VERSION - Get SUSFS version (MidoriSU manager compatibility)
+static int do_get_susfs_version(void __user *arg)
+{
+    struct ksu_susfs_version_cmd cmd = { 0 };
+#ifdef CONFIG_KSU_SUSFS
+    strscpy(cmd.version, SUSFS_VERSION, sizeof(cmd.version));
+#else
+    strscpy(cmd.version, "Not supported", sizeof(cmd.version));
+#endif
+
+    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
+        pr_err("get_susfs_version: copy_to_user failed\n");
+        return -EFAULT;
+    }
+
+    return 0;
+}
+
+// 104. DRIVER_NAME - Get driver name (MidoriSU manager compatibility)
+static int do_get_driver_name(void __user *arg)
+{
+    struct ksu_driver_name_cmd cmd = { 0 };
+
+    strscpy(cmd.name, "SukiSU-Nova", sizeof(cmd.name));
+
+    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
+        pr_err("get_driver_name: copy_to_user failed\n");
         return -EFAULT;
     }
 
@@ -1019,6 +1057,18 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
         .cmd = KSU_IOCTL_HOOK_TYPE,
         .name = "GET_HOOK_TYPE",
         .handler = do_get_hook_type,
+        .perm_check = manager_or_root
+    },
+    {
+        .cmd = KSU_IOCTL_SUSFS_VERSION,
+        .name = "SUSFS_VERSION",
+        .handler = do_get_susfs_version,
+        .perm_check = manager_or_root
+    },
+    {
+        .cmd = KSU_IOCTL_DRIVER_NAME,
+        .name = "DRIVER_NAME",
+        .handler = do_get_driver_name,
         .perm_check = manager_or_root
     },
     {   .cmd = KSU_IOCTL_EXTENSION,

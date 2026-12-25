@@ -1,3 +1,5 @@
+static DEFINE_MUTEX(throne_tracker_mutex);
+
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
 
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
@@ -8,7 +10,8 @@ static char cached_manager_apk_path[DATA_PATH_LEN];
 
 static bool ksu_extra_manager_pkg(const char *pkg)
 {
-    return !strncmp(pkg, "com.kowx712.supermanager", sizeof("com.kowx712.supermanager")) ||
+    return !strncmp(pkg, "com.midori.supermanager", sizeof("com.midori.supermanager")) ||
+           !strncmp(pkg, "com.kowx712.supermanager", sizeof("com.kowx712.supermanager")) ||
            !strncmp(pkg, "com.resukisu.resukisu", sizeof("com.resukisu.resukisu"));
 }
 
@@ -221,8 +224,20 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
     return exist;
 }
 
+static bool is_appid_installed(uid_t appid, struct list_head *list)
+{
+    struct uid_data *np;
+
+    list_for_each_entry (np, list, list) {
+        if (np->uid % PER_USER_RANGE == appid)
+            return true;
+    }
+    return false;
+}
+
 void track_throne(bool prune_only)
 {
+    mutex_lock(&throne_tracker_mutex);
     const struct cred *old_cred = override_creds(ksu_cred);
     struct file *fp = filp_open(SYSTEM_PACKAGES_LIST_PATH, O_RDONLY, 0);
     if (IS_ERR(fp)) {
@@ -327,6 +342,9 @@ void track_throne(bool prune_only)
     } else {
         if (!ksu_is_manager_appid_valid()) {
             need_rescan = true;
+        } else if (np->uid != ksu_get_manager_appid() && is_appid_installed(ksu_get_manager_appid(), &uid_list)) {
+            // switched on purpose (e.g. dynamic manager / MidoriSU toolkit), keep while installed
+            pr_info("manager overridden (uid=%u), keep while installed!\n", ksu_get_manager_appid());
         } else if (unlikely(np->uid != ksu_get_manager_appid())) {
             // this should not happen in normal android system
             pr_info("manager uid changed, invalidate it!\n");
@@ -369,6 +387,7 @@ out:
     }
 out_revert_cred:
     revert_creds(old_cred);
+    mutex_unlock(&throne_tracker_mutex);
 }
 
 void __init ksu_throne_tracker_init(void)
