@@ -71,6 +71,7 @@
 #include <linux/utsname.h>
 #include <linux/version.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 #include <linux/tty.h>
 #include <linux/kref.h>
 #include <linux/static_call.h>

@@ -223,9 +223,6 @@ __attribute__((hot)) static __always_inline bool __is_su_allowed(const void **pt
     if (!ksu_su_compat_enabled)
         return false;
 
-    if (likely(test_thread_flag(TIF_SECCOMP)))
-        return false;
-
     if (!ksu_is_allow_uid_for_current(current_uid().val))
         return false;
 
@@ -265,14 +262,24 @@ static noinline int ksu_sucompat_user_common(const char __user **filename_user, 
         goto no_ksud;
 
     path_put(&kpath);
-    pr_info("%s su->ksud!\n", syscall_name);
-    *filename_user = ksud_user_path();
+    {
+        char __user *new_path = ksud_user_path();
+        if (unlikely(!new_path))
+            return -EFAULT;
+        pr_info("%s su->ksud!\n", syscall_name);
+        *filename_user = new_path;
+    }
     return 0;
 
 no_ksud:
 no_escalate:
-    pr_info("%s su->sh!\n", syscall_name);
-    *filename_user = sh_user_path();
+    {
+        char __user *new_path = sh_user_path();
+        if (unlikely(!new_path))
+            return -EFAULT;
+        pr_info("%s su->sh!\n", syscall_name);
+        *filename_user = new_path;
+    }
     return 0;
 }
 

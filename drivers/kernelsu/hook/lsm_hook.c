@@ -42,7 +42,7 @@ static int handle_zygote_setresuid(uid_t ruid) {
     //   will always return true, that's why we need to explicitly check if new_uid belongs to
     //   ksu manager.
     // - Disable seccomp restriction for KSU manager since running with "su" will disable seccomp anyway
-    if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
+    if (unlikely(is_uid_manager(ruid))) {
         disable_seccomp();
         pr_info("install fd for manager: %d\n", ruid);
         ksu_install_fd();
@@ -92,7 +92,7 @@ static int handle_zygote_next_setresuid(uid_t ruid) {
     //   will always return true, that's why we need to explicitly check if new_uid belongs to
     //   ksu manager.
     // - Disable seccomp restriction for KSU manager since running with "su" will disable seccomp anyway
-    if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
+    if (unlikely(is_uid_manager(ruid))) {
         disable_seccomp();
         pr_info("install fd for manager: %d\n", ruid);
         ksu_install_fd();

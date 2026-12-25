@@ -589,6 +589,12 @@ SYSCALL_DEFINE5(statx,
 	if ((flags & AT_STATX_SYNC_TYPE) == AT_STATX_SYNC_TYPE)
 		return -EINVAL;
 
+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_SUSFS)
+	{
+		int ksu_flags = flags;
+		ksu_handle_stat(&dfd, &filename, &ksu_flags);
+	}
+#endif
 	error = vfs_statx(dfd, filename, flags, &stat, mask);
 	if (error)
 		return error;
