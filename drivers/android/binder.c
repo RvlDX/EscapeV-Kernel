@@ -5621,6 +5621,7 @@ static int binder_ioctl_freeze(struct binder_freeze_info *info,
 		target_proc->async_recv = false;
 		target_proc->is_frozen = false;
 		binder_inner_proc_unlock(target_proc);
+		wake_up_interruptible_all(&target_proc->freeze_wait);
 		binder_add_freeze_work(target_proc, false);
 		return 0;
 	}
@@ -5631,6 +5632,10 @@ static int binder_ioctl_freeze(struct binder_freeze_info *info,
 	 * for transactions to drain.
 	 */
 	binder_inner_proc_lock(target_proc);
+	if (target_proc->is_frozen) {
+		binder_inner_proc_unlock(target_proc);
+		return 0;
+	}
 	target_proc->sync_recv = false;
 	target_proc->async_recv = false;
 	target_proc->is_frozen = true;
@@ -5642,10 +5647,11 @@ static int binder_ioctl_freeze(struct binder_freeze_info *info,
 			(!target_proc->outstanding_txns),
 			msecs_to_jiffies(info->timeout_ms));
 
-	/* Check pending transactions that wait for reply */
+	/* Check pending transactions that wait for reply or are still in-flight */
 	if (ret >= 0) {
 		binder_inner_proc_lock(target_proc);
-		if (binder_txns_pending_ilocked(target_proc))
+		if (target_proc->outstanding_txns ||
+		    binder_txns_pending_ilocked(target_proc))
 			ret = -EAGAIN;
 		binder_inner_proc_unlock(target_proc);
 	}

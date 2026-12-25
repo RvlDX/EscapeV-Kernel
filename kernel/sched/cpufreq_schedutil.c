@@ -16,14 +16,26 @@
 
 #define IOWAIT_BOOST_MIN		(SCHED_CAPACITY_SCALE / 8)
 #define SUGOV_DEFAULT_UP_RATE_LIMIT_US		500
-#define SUGOV_DEFAULT_DOWN_RATE_LIMIT_US	12000
+#define SUGOV_DEFAULT_DOWN_RATE_LIMIT_US	7000
+#define SUGOV_BIG_DEFAULT_UP_RATE_LIMIT_US	1000
+#define SUGOV_BIG_DEFAULT_DOWN_RATE_LIMIT_US	5000
 
 struct sugov_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		up_rate_limit_us;
 	unsigned int		down_rate_limit_us;
+	unsigned int		default_up_rate_limit_us;
+	unsigned int		default_down_rate_limit_us;
 	bool			iowait_boost_enable;
 };
+
+static inline bool sugov_is_big_policy(struct cpufreq_policy *policy)
+{
+	unsigned long cap = arch_scale_cpu_capacity(policy->cpu);
+
+	return cap == SCHED_CAPACITY_SCALE &&
+	       arch_scale_cpu_capacity(0) < SCHED_CAPACITY_SCALE;
+}
 
 struct sugov_policy {
 	struct cpufreq_policy	*policy;
@@ -699,9 +711,9 @@ rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count
 	 * diubah manual lewat root/Kernel Manager.
 	 */
 	tunables->up_rate_limit_us =
-		rate_limit_us ?: SUGOV_DEFAULT_UP_RATE_LIMIT_US;
+		rate_limit_us ?: tunables->default_up_rate_limit_us;
 	tunables->down_rate_limit_us =
-		rate_limit_us ?: SUGOV_DEFAULT_DOWN_RATE_LIMIT_US;
+		rate_limit_us ?: tunables->default_down_rate_limit_us;
 
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
 		sugov_update_min_rate_limit_ns(sg_policy);
@@ -726,9 +738,9 @@ static ssize_t up_rate_limit_us_store(struct gov_attr_set *attr_set,
 	if (kstrtouint(buf, 10, &rate_limit_us))
 		return -EINVAL;
 
-	/* EscapeV: tahan echo 0 dari post_boot-blair.sh ke default 500 us */
+	/* EscapeV: tahan echo 0 dari post_boot-blair.sh ke default per-cluster */
 	tunables->up_rate_limit_us =
-		rate_limit_us ?: SUGOV_DEFAULT_UP_RATE_LIMIT_US;
+		rate_limit_us ?: tunables->default_up_rate_limit_us;
 
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
 		sugov_update_min_rate_limit_ns(sg_policy);
@@ -753,9 +765,9 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 	if (kstrtouint(buf, 10, &rate_limit_us))
 		return -EINVAL;
 
-	/* EscapeV: tahan echo 0 dari post_boot-blair.sh ke default 12000 us */
+	/* EscapeV: tahan echo 0 dari post_boot-blair.sh ke default per-cluster */
 	tunables->down_rate_limit_us =
-		rate_limit_us ?: SUGOV_DEFAULT_DOWN_RATE_LIMIT_US;
+		rate_limit_us ?: tunables->default_down_rate_limit_us;
 
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
 		sugov_update_min_rate_limit_ns(sg_policy);
@@ -979,8 +991,19 @@ static int sugov_init(struct cpufreq_policy *policy)
 		goto stop_kthread;
 	}
 
-	tunables->up_rate_limit_us = SUGOV_DEFAULT_UP_RATE_LIMIT_US;
-	tunables->down_rate_limit_us = SUGOV_DEFAULT_DOWN_RATE_LIMIT_US;
+	if (sugov_is_big_policy(policy)) {
+		tunables->default_up_rate_limit_us =
+			SUGOV_BIG_DEFAULT_UP_RATE_LIMIT_US;
+		tunables->default_down_rate_limit_us =
+			SUGOV_BIG_DEFAULT_DOWN_RATE_LIMIT_US;
+	} else {
+		tunables->default_up_rate_limit_us =
+			SUGOV_DEFAULT_UP_RATE_LIMIT_US;
+		tunables->default_down_rate_limit_us =
+			SUGOV_DEFAULT_DOWN_RATE_LIMIT_US;
+	}
+	tunables->up_rate_limit_us = tunables->default_up_rate_limit_us;
+	tunables->down_rate_limit_us = tunables->default_down_rate_limit_us;
 	tunables->iowait_boost_enable = false;
 
 	policy->governor_data = sg_policy;

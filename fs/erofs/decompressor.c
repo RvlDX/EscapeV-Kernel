@@ -49,8 +49,6 @@ int z_erofs_load_lz4_config(struct super_block *sb,
 			erofs_err(sb, "too large lz4 pclusterblks %u",
 				  sbi->lz4.max_pclusterblks);
 			return -EINVAL;
-		} else if (sbi->lz4.max_pclusterblks >= 2) {
-			erofs_info(sb, "EXPERIMENTAL big pcluster feature in use. Use at your own risk!");
 		}
 	} else {
 		distance = le16_to_cpu(dsb->u1.lz4_max_distance);
@@ -246,6 +244,8 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 		if (ret >= 0)
 			memset(out + ret, 0, rq->outputsize - ret);
 		ret = -EIO;
+	} else {
+		ret = 0;
 	}
 
 	if (maptype == 0) {
@@ -408,5 +408,15 @@ int z_erofs_decompress(struct z_erofs_decompress_req *rq,
 {
 	if (rq->alg == Z_EROFS_COMPRESSION_SHIFTED)
 		return z_erofs_shifted_transform(rq, pagepool);
+#ifdef CONFIG_EROFS_FS_ZIP_DEFLATE
+	if (rq->alg == Z_EROFS_COMPRESSION_DEFLATE)
+		return z_erofs_deflate_decompress(rq, pagepool);
+#endif
+#ifdef CONFIG_EROFS_FS_ZIP_ZSTD
+	if (rq->alg == Z_EROFS_COMPRESSION_ZSTD)
+		return z_erofs_zstd_decompress(rq, pagepool);
+#endif
+	if (rq->alg != Z_EROFS_COMPRESSION_LZ4)
+		return -EOPNOTSUPP;
 	return z_erofs_decompress_generic(rq, pagepool);
 }

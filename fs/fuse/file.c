@@ -115,17 +115,18 @@ static void fuse_file_put(struct inode *inode, struct fuse_file *ff,
 {
 	struct fuse_args *args = &ff->release_args->args;
 #ifdef CONFIG_FUSE_BPF
-	struct fuse_err_ret fer;
+	struct fuse_err_ret fer = {0};
 #endif
 
 	if (!refcount_dec_and_test(&ff->count))
 		return;
 
 #ifdef CONFIG_FUSE_BPF
-	fer = fuse_bpf_backing(inode, struct fuse_release_in,
-		       fuse_release_initialize, fuse_release_backing,
-		       fuse_release_finalize,
-		       inode, ff);
+	if (inode)
+		fer = fuse_bpf_backing(inode, struct fuse_release_in,
+			       fuse_release_initialize, fuse_release_backing,
+			       fuse_release_finalize,
+			       inode, ff);
 	if (fer.ret) {
 		fuse_release_end(ff->fm, args, 0);
 	} else
@@ -366,7 +367,7 @@ void fuse_release_common(struct file *file, bool isdir)
 	 * own ref to the file, the IO completion has to drop the ref, which is
 	 * how the fuse server can end up closing its clients' files.
 	 */
-	fuse_file_put(ra->inode, ff, false, isdir);
+	fuse_file_put(ra ? ra->inode : NULL, ff, ff->fm->fc->destroy, isdir);
 }
 
 static int fuse_open(struct inode *inode, struct file *file)
@@ -611,6 +612,14 @@ static int fuse_fsync(struct file *file, loff_t start, loff_t end,
 
 	if (fuse_is_bad(inode))
 		return -EIO;
+
+	{
+		struct fuse_file *ff = file->private_data;
+
+		if (ff && ff->passthrough.filp)
+			return fuse_passthrough_fsync(file, start, end,
+						      datasync);
+	}
 
 	inode_lock(inode);
 
@@ -3710,6 +3719,12 @@ static ssize_t fuse_copy_file_range(struct file *src_file, loff_t src_off,
 {
 	ssize_t ret;
 
+	ret = fuse_passthrough_copy_file_range(src_file, src_off,
+					       dst_file, dst_off,
+					       len, flags);
+	if (ret != -EOPNOTSUPP)
+		return ret;
+
 	ret = __fuse_copy_file_range(src_file, src_off, dst_file, dst_off,
 				     len, flags);
 
@@ -3731,8 +3746,8 @@ static const struct file_operations fuse_file_operations = {
 	.lock		= fuse_file_lock,
 	.get_unmapped_area = thp_get_unmapped_area,
 	.flock		= fuse_file_flock,
-	.splice_read	= generic_file_splice_read,
-	.splice_write	= iter_file_splice_write,
+	.splice_read	= fuse_passthrough_splice_read,
+	.splice_write	= fuse_passthrough_splice_write,
 	.unlocked_ioctl	= fuse_file_ioctl,
 	.compat_ioctl	= fuse_file_compat_ioctl,
 	.poll		= fuse_file_poll,

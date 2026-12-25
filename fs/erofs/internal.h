@@ -346,6 +346,7 @@ struct erofs_map_blocks {
 	erofs_off_t m_pa, m_la;
 	u64 m_plen, m_llen;
 
+	unsigned char m_algorithmformat;
 	unsigned int m_flags;
 
 	struct page *mpage;
@@ -442,9 +443,48 @@ int erofs_try_to_free_all_cached_pages(struct erofs_sb_info *sbi,
 				       struct erofs_workgroup *egrp);
 int erofs_try_to_free_cached_page(struct address_space *mapping,
 				  struct page *page);
+struct z_erofs_decompress_req;
 int z_erofs_load_lz4_config(struct super_block *sb,
 			    struct erofs_super_block *dsb,
 			    struct z_erofs_lz4_cfgs *lz4, int len);
+#ifdef CONFIG_EROFS_FS_ZIP_DEFLATE
+int __init z_erofs_deflate_init(void);
+void z_erofs_deflate_exit(void);
+int z_erofs_load_deflate_config(struct super_block *sb,
+				struct erofs_super_block *dsb,
+				void *data, int size);
+int z_erofs_deflate_decompress(struct z_erofs_decompress_req *rq,
+			       struct list_head *pagepool);
+#else
+static inline int z_erofs_deflate_init(void) { return 0; }
+static inline void z_erofs_deflate_exit(void) {}
+static inline int z_erofs_load_deflate_config(struct super_block *sb,
+					      struct erofs_super_block *dsb,
+					      void *data, int size)
+{
+	erofs_err(sb, "deflate algorithm isn't enabled");
+	return -EOPNOTSUPP;
+}
+#endif
+#ifdef CONFIG_EROFS_FS_ZIP_ZSTD
+int __init z_erofs_zstd_init(void);
+void z_erofs_zstd_exit(void);
+int z_erofs_load_zstd_config(struct super_block *sb,
+			     struct erofs_super_block *dsb,
+			     void *data, int size);
+int z_erofs_zstd_decompress(struct z_erofs_decompress_req *rq,
+			    struct list_head *pagepool);
+#else
+static inline int z_erofs_zstd_init(void) { return 0; }
+static inline void z_erofs_zstd_exit(void) {}
+static inline int z_erofs_load_zstd_config(struct super_block *sb,
+					   struct erofs_super_block *dsb,
+					   void *data, int size)
+{
+	erofs_err(sb, "zstd algorithm isn't enabled");
+	return -EOPNOTSUPP;
+}
+#endif
 #else
 static inline void erofs_shrinker_register(struct super_block *sb) {}
 static inline void erofs_shrinker_unregister(struct super_block *sb) {}
@@ -452,7 +492,8 @@ static inline int erofs_init_shrinker(void) { return 0; }
 static inline void erofs_exit_shrinker(void) {}
 static inline int z_erofs_init_zip_subsystem(void) { return 0; }
 static inline void z_erofs_exit_zip_subsystem(void) {}
-static inline int z_erofs_load_lz4_config(struct super_block *sb,
+static inline struct z_erofs_decompress_req;
+int z_erofs_load_lz4_config(struct super_block *sb,
 				  struct erofs_super_block *dsb,
 				  struct z_erofs_lz4_cfgs *lz4, int len)
 {
