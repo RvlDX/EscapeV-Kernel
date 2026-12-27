@@ -184,22 +184,38 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           set -e
+          TG_TOKEN="${TG_TOKEN//[$'\t\r\n ']}"
+          TG_CHAT_ID="${TG_CHAT_ID//[$'\t\r\n ']}"
+          TG_THREAD_ID="${TG_THREAD_ID//[$'\t\r\n ']}"
           if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
             echo "Telegram secrets not configured; skipping notification."
             exit 0
           fi
 
+          TG_API_BASE="${TG_API_BASE:-https://api.telegram.org}"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           THREAD_ARGS=()
-          [ -n "$TG_THREAD_ID" ] && THREAD_ARGS=(-F "message_thread_id=${TG_THREAD_ID}")
+          [ -n "$TG_THREAD_ID" ] && THREAD_ARGS=(--form-string "message_thread_id=${TG_THREAD_ID}")
+
+          tg_post() {
+            local method="$1"; shift
+            local resp http_code body
+            resp=$(curl -sS -w "\n%{http_code}" -X POST "${TG_API_BASE}/bot${TG_TOKEN}/${method}" "$@")
+            http_code="${resp##*$'\n'}"
+            body="${resp%$'\n'*}"
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "Telegram ${method} failed (HTTP ${http_code}): ${body}" >&2
+              return 1
+            fi
+          }
 
           send_msg() {
-            curl -fsS -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-              -F "chat_id=${TG_CHAT_ID}" \
+            tg_post sendMessage \
+              --form-string "chat_id=${TG_CHAT_ID}" \
               "${THREAD_ARGS[@]}" \
-              -F "text=$1" \
-              -F "parse_mode=HTML" \
-              -F "disable_web_page_preview=true" > /dev/null
+              --form-string "text=$1" \
+              --form-string "parse_mode=HTML" \
+              --form-string "disable_web_page_preview=true"
           }
 
           if [ "$JOB_STATUS" = "success" ] && [ -n "${ZIP:-}" ] && [ -f "$ZIP" ]; then
@@ -207,12 +223,12 @@ jobs:
               "$ZIP" "${ZIP_SIZE:-unknown}" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "${ZIP_SHA256:-unknown}" "$RUN_URL")
             ZIP_BYTES=$(stat -c%s "$ZIP")
             if [ "$ZIP_BYTES" -le 50000000 ]; then
-              curl -fsS -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
-                -F "chat_id=${TG_CHAT_ID}" \
+              tg_post sendDocument \
+                --form-string "chat_id=${TG_CHAT_ID}" \
                 "${THREAD_ARGS[@]}" \
                 -F "document=@${ZIP}" \
-                -F "caption=${CAPTION}" \
-                -F "parse_mode=HTML" > /dev/null
+                --form-string "caption=${CAPTION}" \
+                --form-string "parse_mode=HTML"
             else
               send_msg "${CAPTION}"
             fi
