@@ -838,7 +838,8 @@ CONFIG_IP_NF_TARGET_TTL=y
 CONFIG_IP6_NF_TARGET_HL=y
 
 # --- NoMount & seluruh driver veux sudah built-in; matikan loadable modules agar init tidak gagal insmod .ko ramdisk ---
-# CONFIG_MODULES is not set
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
 
 # --- EscapeV-VT: Sultan SBalance IRQ balancer (keep big cores 6-7 clean) ---
 CONFIG_IRQ_SBALANCE=y

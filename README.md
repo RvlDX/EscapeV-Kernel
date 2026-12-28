@@ -71,7 +71,7 @@
 | **SUSFS** | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=n`) | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=y`) |
 | **VFS Redirect** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** |
 | **I/O, FUSE &amp; GPU** | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` |
-| **Modules / Panic** | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=n`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer |
+| **Modules / Panic** | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y` (for KPM symbols), `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer |
 
 <p align="center">
   <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="divider" />

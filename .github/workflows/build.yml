@@ -109,6 +109,15 @@ jobs:
             echo "CONFIG_KPM not enabled; skipping KernelPatch."
             exit 0
           fi
+          for sym in vfs_llseek filp_open kernel_read filp_close vmalloc kvfree \
+                     kallsyms_lookup_name kallsyms_on_each_symbol __arm64_sys_truncate \
+                     synchronize_rcu prepare_creds commit_creds; do
+            if ! grep -Eq " [tT] ${sym}$" out/System.map; then
+              echo "ERROR: required KPM symbol '${sym}' missing from out/System.map!" >&2
+              exit 1
+            fi
+          done
+          echo "All required KPM kernel symbols verified in out/System.map."
           mkdir -p /tmp/kpm-patch
           KPM_REF="4ee085a39e"
           curl -fL --retry 3 -o /tmp/kpm-patch/kptools-linux \
