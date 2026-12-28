@@ -25,7 +25,7 @@
                           Device    : POCO X4 Pro / Redmi Note 11 Pro 5G
  [ sm6375 // blair ]      Codename  : veux / peux (Snapdragon 695)
                           Branch    : 17-experimental-susfs
- ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova (Manual Hook) + SUSFS v2.4.0
+ ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova + SUSFS v2.4.0 + KPM (ABI v2)
                           VFS       : NoMount v2.4.0 | FUSE ABI 7.46
                           Toolchain : Clang 22.1.7 (LLVM=1 ThinLTO LSE)
 ```
@@ -66,7 +66,7 @@
 | **Localversion** | `-EscapeV` | `-EscapeV-SUSFS` | `-EscapeV-Experimental` | `-EscapeV-Experimental-SUSFS` |
 | **CPU Scheduler** | CFS + BORE `5.1.0` + Cambyses + CASS | CFS + BORE `5.1.0` + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.2`** + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.2`** + Cambyses + CASS |
 | **Memory &amp; Reclaim** | MM 5.4 + `kshrinkd` + **Lazy RCU** | MM 5.4 + `kshrinkd` + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` |
-| **Root Stack** | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`, private anon inode) |
+| **Root Stack** | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS Inline Hook, `ADBROOT=y`, **`KPM=y`**) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS Inline Hook, `ADBROOT=y`, **`KPM=y`**, private anon inode) |
 | **Multi-Manager** | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU |
 | **SUSFS** | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=n`) | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=y`) |
 | **VFS Redirect** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** |
