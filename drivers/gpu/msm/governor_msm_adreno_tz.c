@@ -32,10 +32,10 @@ static DEFINE_SPINLOCK(tz_lock);
 #define MAX_TZ_VERSION		0
 
 /*
- * CEILING is 25msec to trigger turbo burst sooner under sustained
- * frame load while staying below the idle timer.
+ * CEILING is 40msec to balance turbo burst responsiveness against
+ * unnecessary thermal spikes under brief UI loads.
  */
-#define CEILING			25000
+#define CEILING			40000
 #define TZ_RESET_ID		0x3
 #define TZ_UPDATE_ID		0x4
 #define TZ_INIT_ID		0x6
