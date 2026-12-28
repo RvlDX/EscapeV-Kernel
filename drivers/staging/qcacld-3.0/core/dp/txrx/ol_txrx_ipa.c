@@ -777,12 +777,37 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		QDF_IPA_WDI_CONN_OUT_PARAMS_RX_UC_DB_PA(&pipe_out);
 
 	if (is_smmu_enabled) {
-		pld_smmu_map(osdev->dev, ipa_res->tx_comp_doorbell_dmaaddr,
-			     &tx_comp_db_dmaaddr, sizeof(uint32_t));
+		ret = pld_smmu_map(osdev->dev,
+				   ipa_res->tx_comp_doorbell_dmaaddr,
+				   &tx_comp_db_dmaaddr, sizeof(uint32_t));
+		if (ret) {
+			QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
+				  "%s: tx_comp doorbell smmu map failed: ret=%d",
+				  __func__, ret);
+			ipa_res->tx_comp_doorbell_dmaaddr = 0;
+			ipa_res->rx_ready_doorbell_dmaaddr = 0;
+			qdf_ipa_wdi_disconn_pipes();
+			qdf_mem_free(pipe_in);
+			return QDF_STATUS_E_FAILURE;
+		}
 		ipa_res->tx_comp_doorbell_dmaaddr = tx_comp_db_dmaaddr;
 
-		pld_smmu_map(osdev->dev, ipa_res->rx_ready_doorbell_dmaaddr,
-			     &rx_rdy_db_dmaaddr, sizeof(uint32_t));
+		ret = pld_smmu_map(osdev->dev,
+				   ipa_res->rx_ready_doorbell_dmaaddr,
+				   &rx_rdy_db_dmaaddr, sizeof(uint32_t));
+		if (ret) {
+			QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
+				  "%s: rx_ready doorbell smmu map failed: ret=%d",
+				  __func__, ret);
+			pld_smmu_unmap(osdev->dev,
+				       ipa_res->tx_comp_doorbell_dmaaddr,
+				       sizeof(uint32_t));
+			ipa_res->tx_comp_doorbell_dmaaddr = 0;
+			ipa_res->rx_ready_doorbell_dmaaddr = 0;
+			qdf_ipa_wdi_disconn_pipes();
+			qdf_mem_free(pipe_in);
+			return QDF_STATUS_E_FAILURE;
+		}
 		ipa_res->rx_ready_doorbell_dmaaddr = rx_rdy_db_dmaaddr;
 	}
 
@@ -822,17 +847,25 @@ QDF_STATUS ol_txrx_ipa_cleanup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 
 	ipa_res = &pdev->ipa_resource;
 	if (osdev->smmu_s1_enabled) {
-		ret = pld_smmu_unmap(osdev->dev,
-				     ipa_res->rx_ready_doorbell_dmaaddr,
-				     sizeof(uint32_t));
-		if (ret)
-			ol_txrx_err("%s rx_ready, smmu unmap failed", __func__);
+		if (ipa_res->rx_ready_doorbell_dmaaddr) {
+			ret = pld_smmu_unmap(osdev->dev,
+					     ipa_res->rx_ready_doorbell_dmaaddr,
+					     sizeof(uint32_t));
+			if (ret)
+				ol_txrx_err("%s rx_ready, smmu unmap failed",
+					    __func__);
+			ipa_res->rx_ready_doorbell_dmaaddr = 0;
+		}
 
-		ret = pld_smmu_unmap(osdev->dev,
-				     ipa_res->tx_comp_doorbell_dmaaddr,
-				     sizeof(uint32_t));
-		if (ret)
-			ol_txrx_err("%s tx_comp, smmu unmap failed", __func__);
+		if (ipa_res->tx_comp_doorbell_dmaaddr) {
+			ret = pld_smmu_unmap(osdev->dev,
+					     ipa_res->tx_comp_doorbell_dmaaddr,
+					     sizeof(uint32_t));
+			if (ret)
+				ol_txrx_err("%s tx_comp, smmu unmap failed",
+					    __func__);
+			ipa_res->tx_comp_doorbell_dmaaddr = 0;
+		}
 	}
 
 	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,

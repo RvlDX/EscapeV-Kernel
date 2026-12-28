@@ -739,14 +739,6 @@ ifeq ($(CONFIG_LITHIUM), y)
 CONFIG_WLAN_CUSTOM_DSCP_UP_MAP := y
 endif
 
-ifeq ($(CONFIG_ARCH_BENGAL), y)
-CONFIG_SMMU_S1_UNMAP := y
-endif
-
-ifeq ($(CONFIG_ICNSS2_HELIUM), y)
-CONFIG_SMMU_S1_UNMAP := y
-endif
-
 ifeq ($(CONFIG_ROME_IF), sdio)
 CONFIG_PKTLOG_LEGACY := y
 endif
@@ -762,6 +754,16 @@ endif
 ifeq ($(CONFIG_ROME_IF), snoc)
 CONFIG_PKTLOG_LEGACY := y
 endif
+endif
+
+# Enable SMMU S1 unmap regardless of CONFIG_REMOVE_PKT_LOG to avoid leaking
+# the 64 KiB smmu_iova_ipa pool across WLAN/hotspot/SSR cycles.
+ifeq ($(CONFIG_ARCH_BENGAL), y)
+CONFIG_SMMU_S1_UNMAP := y
+endif
+
+ifeq ($(CONFIG_ICNSS2_HELIUM), y)
+CONFIG_SMMU_S1_UNMAP := y
 endif
 
 ifeq ($(CONFIG_LITHIUM), y)

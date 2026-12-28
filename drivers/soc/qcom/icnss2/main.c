@@ -6,6 +6,7 @@
 
 #define pr_fmt(fmt) "icnss2: " fmt
 
+#include <linux/bitmap.h>
 #include <linux/of_address.h>
 #include <linux/clk.h>
 #include <linux/iommu.h>
@@ -3083,9 +3084,13 @@ int icnss_smmu_map(struct device *dev,
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int flag = IOMMU_READ | IOMMU_WRITE;
 	bool dma_coherent = false;
-	unsigned long iova;
+	bool use_bitmap = false;
+	unsigned long iova = 0;
+	unsigned long page_idx = 0;
+	unsigned long nr_pages;
+	unsigned long flags;
 	int prop_len = 0;
-	size_t len;
+	size_t offset, len;
 	int ret = 0;
 
 	if (!priv) {
@@ -3094,22 +3099,56 @@ int icnss_smmu_map(struct device *dev,
 		return -EINVAL;
 	}
 
-	if (!iova_addr) {
-		icnss_pr_err("iova_addr is NULL, paddr %pa, size %zu\n",
+	if (!iova_addr || !size || !priv->iommu_domain) {
+		icnss_pr_err("Invalid smmu_map args: iova_addr %pK, paddr %pa, size %zu\n",
+			     iova_addr, &paddr, size);
+		return -EINVAL;
+	}
+
+	offset = paddr - rounddown(paddr, PAGE_SIZE);
+	if (size > SIZE_MAX - offset ||
+	    size + offset > SIZE_MAX - PAGE_SIZE) {
+		icnss_pr_err("IOVA size overflow: paddr %pa, size %zu\n",
 			     &paddr, size);
 		return -EINVAL;
 	}
 
-	len = roundup(size + paddr - rounddown(paddr, PAGE_SIZE), PAGE_SIZE);
-	iova = roundup(priv->smmu_iova_ipa_current, PAGE_SIZE);
+	len = roundup(size + offset, PAGE_SIZE);
+	nr_pages = len >> PAGE_SHIFT;
 
-	if (of_get_property(dev->of_node, "qcom,iommu-geometry", &prop_len) &&
-	    iova >= priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len) {
-		icnss_pr_err("No IOVA space to map, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
-			     iova,
-			     &priv->smmu_iova_ipa_start,
-			     priv->smmu_iova_ipa_len);
-		return -ENOMEM;
+	if (priv->smmu_iova_ipa_bitmap && priv->smmu_iova_ipa_nr_pages) {
+		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
+		page_idx = bitmap_find_next_zero_area(
+				priv->smmu_iova_ipa_bitmap,
+				priv->smmu_iova_ipa_nr_pages,
+				0, nr_pages, 0);
+		if (page_idx >= priv->smmu_iova_ipa_nr_pages) {
+			spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
+			icnss_pr_err("No IOVA space to map, pages %lu, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
+				     nr_pages,
+				     &priv->smmu_iova_ipa_start,
+				     priv->smmu_iova_ipa_len);
+			return -ENOMEM;
+		}
+		bitmap_set(priv->smmu_iova_ipa_bitmap, page_idx, nr_pages);
+		iova = priv->smmu_iova_ipa_start + (page_idx << PAGE_SHIFT);
+		priv->smmu_iova_ipa_current = iova + len;
+		spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
+		use_bitmap = true;
+	} else {
+		iova = roundup(priv->smmu_iova_ipa_current, PAGE_SIZE);
+		if (of_get_property(dev->of_node, "qcom,iommu-geometry",
+				    &prop_len) &&
+		    (len > priv->smmu_iova_ipa_len ||
+		     iova < priv->smmu_iova_ipa_start ||
+		     iova > priv->smmu_iova_ipa_start +
+			    priv->smmu_iova_ipa_len - len)) {
+			icnss_pr_err("No IOVA space to map, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
+				     iova,
+				     &priv->smmu_iova_ipa_start,
+				     priv->smmu_iova_ipa_len);
+			return -ENOMEM;
+		}
 	}
 
 	dma_coherent = of_property_read_bool(dev->of_node, "dma-coherent");
@@ -3124,14 +3163,22 @@ int icnss_smmu_map(struct device *dev,
 			rounddown(paddr, PAGE_SIZE), len,
 			flag);
 	if (ret) {
+		if (use_bitmap) {
+			spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
+			bitmap_clear(priv->smmu_iova_ipa_bitmap, page_idx,
+				     nr_pages);
+			spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock,
+					       flags);
+		}
 		icnss_pr_err("PA to IOVA mapping failed, ret %d\n", ret);
 		return ret;
 	}
 
-	priv->smmu_iova_ipa_current = iova + len;
-	*iova_addr = (uint32_t)(iova + paddr - rounddown(paddr, PAGE_SIZE));
+	if (!use_bitmap)
+		priv->smmu_iova_ipa_current = iova + len;
+	*iova_addr = (uint32_t)(iova + offset);
 
-	icnss_pr_dbg("IOVA addr mapped to physical addr %lx\n", *iova_addr);
+	icnss_pr_dbg("IOVA addr mapped to physical addr %x\n", *iova_addr);
 	return 0;
 }
 EXPORT_SYMBOL(icnss_smmu_map);
@@ -3140,8 +3187,8 @@ int icnss_smmu_unmap(struct device *dev,
 		     uint32_t iova_addr, size_t size)
 {
 	struct icnss_priv *priv = dev_get_drvdata(dev);
-	unsigned long iova;
-	size_t len, unmapped_len;
+	unsigned long iova, page_idx = 0, nr_pages, bit, flags;
+	size_t offset, len, unmapped_len;
 
 	if (!priv) {
 		icnss_pr_err("Invalid drvdata: dev %pK, data %pK\n",
@@ -3149,22 +3196,47 @@ int icnss_smmu_unmap(struct device *dev,
 		return -EINVAL;
 	}
 
-	if (!iova_addr) {
-		icnss_pr_err("iova_addr is NULL, size %zu\n",
-			     size);
+	if (!iova_addr || !size || !priv->iommu_domain) {
+		icnss_pr_err("Invalid smmu_unmap args: iova_addr %x, size %zu\n",
+			     iova_addr, size);
 		return -EINVAL;
 	}
 
-	len = roundup(size + iova_addr - rounddown(iova_addr, PAGE_SIZE),
-		      PAGE_SIZE);
-	iova = rounddown(iova_addr, PAGE_SIZE);
+	offset = iova_addr - rounddown(iova_addr, PAGE_SIZE);
+	if (size > SIZE_MAX - offset ||
+	    size + offset > SIZE_MAX - PAGE_SIZE) {
+		icnss_pr_err("IOVA unmap size overflow: iova_addr %x, size %zu\n",
+			     iova_addr, size);
+		return -EINVAL;
+	}
 
-	if (iova >= priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len) {
+	len = roundup(size + offset, PAGE_SIZE);
+	iova = rounddown(iova_addr, PAGE_SIZE);
+	nr_pages = len >> PAGE_SHIFT;
+
+	if (len > priv->smmu_iova_ipa_len ||
+	    iova < priv->smmu_iova_ipa_start ||
+	    iova > priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len - len) {
 		icnss_pr_err("Out of IOVA space during unmap, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
 			     iova,
 			     &priv->smmu_iova_ipa_start,
 			     priv->smmu_iova_ipa_len);
 		return -ENOMEM;
+	}
+
+	if (priv->smmu_iova_ipa_bitmap && priv->smmu_iova_ipa_nr_pages) {
+		page_idx = (iova - priv->smmu_iova_ipa_start) >> PAGE_SHIFT;
+		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
+		for (bit = page_idx; bit < page_idx + nr_pages; bit++) {
+			if (!test_bit(bit, priv->smmu_iova_ipa_bitmap)) {
+				spin_unlock_irqrestore(
+					&priv->smmu_iova_ipa_lock, flags);
+				icnss_pr_err("IOVA %lx (page %lu) is not mapped\n",
+					     iova, bit);
+				return -EINVAL;
+			}
+		}
+		spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
 	}
 
 	icnss_pr_dbg("IOMMU Unmap: iova %lx, len %zu\n",
@@ -3176,7 +3248,14 @@ int icnss_smmu_unmap(struct device *dev,
 		return -EINVAL;
 	}
 
-	priv->smmu_iova_ipa_current = iova;
+	if (priv->smmu_iova_ipa_bitmap && priv->smmu_iova_ipa_nr_pages) {
+		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
+		bitmap_clear(priv->smmu_iova_ipa_bitmap, page_idx, nr_pages);
+		priv->smmu_iova_ipa_current = iova;
+		spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
+	} else {
+		priv->smmu_iova_ipa_current = iova;
+	}
 	return 0;
 }
 EXPORT_SYMBOL(icnss_smmu_unmap);
@@ -3874,6 +3953,18 @@ static int icnss_smmu_dt_parse(struct icnss_priv *priv)
 			priv->smmu_iova_ipa_start = res->start;
 			priv->smmu_iova_ipa_current = res->start;
 			priv->smmu_iova_ipa_len = resource_size(res);
+			priv->smmu_iova_ipa_nr_pages =
+				priv->smmu_iova_ipa_len >> PAGE_SHIFT;
+			if (priv->smmu_iova_ipa_nr_pages) {
+				priv->smmu_iova_ipa_bitmap = devm_kcalloc(
+					dev,
+					BITS_TO_LONGS(
+						priv->smmu_iova_ipa_nr_pages),
+					sizeof(unsigned long),
+					GFP_KERNEL);
+				if (!priv->smmu_iova_ipa_bitmap)
+					return -ENOMEM;
+			}
 			icnss_pr_dbg("SMMU IOVA IPA start: %pa, len: %zx\n",
 				     &priv->smmu_iova_ipa_start,
 				     priv->smmu_iova_ipa_len);
@@ -4077,6 +4168,8 @@ static int icnss_probe(struct platform_device *pdev)
 	ret = icnss_msa_dt_parse(priv);
 	if (ret)
 		goto out_free_resources;
+
+	spin_lock_init(&priv->smmu_iova_ipa_lock);
 
 	ret = icnss_smmu_dt_parse(priv);
 	if (ret)
