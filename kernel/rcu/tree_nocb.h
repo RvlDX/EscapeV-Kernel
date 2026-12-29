@@ -370,15 +370,22 @@ static bool rcu_nocb_flush_bypass(struct rcu_data *rdp, struct rcu_head *rhp,
 
 /*
  * If the ->nocb_bypass_lock is immediately available, flush the
- * ->nocb_bypass queue into ->cblist.
+ * ->nocb_bypass queue into ->cblist. Return the number of lazy
+ * callbacks moved, not including callbacks queued after unlock.
  */
-static void rcu_nocb_try_flush_bypass(struct rcu_data *rdp, unsigned long j)
+static unsigned long rcu_nocb_try_flush_bypass(struct rcu_data *rdp,
+					      unsigned long j)
 {
+	unsigned long lazy;
+
 	rcu_lockdep_assert_cblist_protected(rdp);
 	if (!rcu_rdp_is_offloaded(rdp) ||
 	    !rcu_nocb_bypass_trylock(rdp))
-		return;
-	WARN_ON_ONCE(!rcu_nocb_do_flush_bypass(rdp, NULL, j, false));
+		return 0;
+	lazy = READ_ONCE(rdp->lazy_len);
+	if (WARN_ON_ONCE(!rcu_nocb_do_flush_bypass(rdp, NULL, j, false)))
+		return 0;
+	return lazy;
 }
 
 /*
@@ -1220,31 +1227,21 @@ lazy_rcu_shrink_scan(struct shrinker *shrink, struct shrink_control *sc)
 	unsigned long flags;
 	unsigned long count = 0;
 
-	/* Snapshot count of all CPUs */
 	for_each_possible_cpu(cpu) {
 		struct rcu_data *rdp = per_cpu_ptr(&rcu_data, cpu);
-		int _count;
+		unsigned long moved = 0;
 
-		if (!rcu_rdp_is_offloaded(rdp))
+		if (!rcu_rdp_is_offloaded(rdp) || !READ_ONCE(rdp->lazy_len))
 			continue;
 
-		if (!READ_ONCE(rdp->lazy_len))
-			continue;
 		rcu_nocb_lock_irqsave(rdp, flags);
-		/*
-		 * Recheck under the nocb lock. Since we are not holding the bypass
-		 * lock we may still race with increments from the enqueuer but still
-		 * we know for sure if there is at least one lazy callback.
-		 */
-		_count = READ_ONCE(rdp->lazy_len);
-		if (!_count) {
-			rcu_nocb_unlock_irqrestore(rdp, flags);
-			continue;
-		}
-		rcu_nocb_try_flush_bypass(rdp, jiffies);
+		if (READ_ONCE(rdp->lazy_len))
+			moved = rcu_nocb_try_flush_bypass(rdp, jiffies);
 		rcu_nocb_unlock_irqrestore(rdp, flags);
+		if (!moved)
+			continue;
 		wake_nocb_gp(rdp, false);
-		count += _count;
+		count += moved;
 		if (count >= sc->nr_to_scan)
 			break;
 	}

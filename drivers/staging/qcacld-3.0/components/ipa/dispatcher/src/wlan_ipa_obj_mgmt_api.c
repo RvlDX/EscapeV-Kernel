@@ -177,14 +177,14 @@ static void ipa_register_ready_cb(void *user_data)
 	status = ipa_obj_setup(ipa_obj);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		ipa_err("Failed to setup ipa component");
-		wlan_objmgr_pdev_component_obj_detach(pdev,
-						      WLAN_UMAC_COMP_IPA,
-						      ipa_obj);
-		qdf_mem_free(ipa_obj);
+		/* The pdev owns the attached object until destroy notification. */
+		g_ipa_is_ready = false;
 		goto out;
 	}
 	if (ucfg_ipa_uc_ol_init(pdev, qdf_dev)) {
 		ipa_err("IPA ucfg_ipa_uc_ol_init failed");
+		ipa_obj_cleanup(ipa_obj);
+		g_ipa_is_ready = false;
 		goto out;
 	}
 

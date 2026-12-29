@@ -383,6 +383,7 @@ struct icnss_priv {
 	dma_addr_t smmu_iova_ipa_current;
 	size_t smmu_iova_ipa_len;
 	unsigned long *smmu_iova_ipa_bitmap;
+	unsigned long *smmu_iova_ipa_mapped;
 	unsigned long smmu_iova_ipa_nr_pages;
 	spinlock_t smmu_iova_ipa_lock;
 	struct qmi_handle qmi;

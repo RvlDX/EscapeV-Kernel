@@ -806,15 +806,14 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
 	ff->fh = outopen.fh;
 	ff->nodeid = outentry.nodeid;
 	ff->open_flags = outopen.open_flags;
-	fuse_passthrough_setup(fc, ff, &outopen);
+	err = fuse_passthrough_setup(fc, ff, &outopen);
+	if (err)
+		goto out_release;
 	inode = fuse_iget(dir->i_sb, outentry.nodeid, outentry.generation,
 			  &outentry.attr, entry_attr_timeout(&outentry), 0);
 	if (!inode) {
-		flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
-		fuse_sync_release(NULL, ff, flags);
-		fuse_queue_forget(fm->fc, forget, outentry.nodeid, 1);
 		err = -ENOMEM;
-		goto out_err;
+		goto out_release;
 	}
 	kfree(forget);
 	fuse_dentry_set_epoch(entry, epoch);
@@ -833,6 +832,12 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
 		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
 			invalidate_inode_pages2(inode->i_mapping);
 	}
+	return err;
+
+out_release:
+	flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
+	fuse_sync_release(NULL, ff, flags);
+	fuse_queue_forget(fc, forget, outentry.nodeid, 1);
 	return err;
 
 out_free_ff:

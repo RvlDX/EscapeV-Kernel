@@ -172,7 +172,15 @@ int fuse_do_open(struct fuse_mount *fm, u64 nodeid, struct file *file,
 		if (!err) {
 			ff->fh = outarg.fh;
 			ff->open_flags = outarg.open_flags;
-			fuse_passthrough_setup(fc, ff, &outarg);
+			if (!isdir) {
+				err = fuse_passthrough_setup(fc, ff, &outarg);
+				if (err) {
+					ff->nodeid = nodeid;
+					fuse_sync_release(NULL, ff, file->f_flags &
+							  ~(O_CREAT | O_EXCL | O_TRUNC));
+					return err;
+				}
+			}
 		} else if (err != -ENOSYS) {
 			fuse_file_free(ff);
 			return err;
@@ -309,7 +317,7 @@ static void fuse_prepare_release(struct fuse_inode *fi, struct fuse_file *ff,
 	struct fuse_conn *fc = ff->fm->fc;
 	struct fuse_release_args *ra = ff->release_args;
 
-	/* Inode is NULL on error path of fuse_create_open() */
+	/* No inode is attached when OPEN or CREATE setup fails. */
 	if (likely(fi)) {
 		spin_lock(&fi->lock);
 		list_del(&ff->write_entry);
@@ -392,12 +400,13 @@ static int fuse_release(struct inode *inode, struct file *file)
 void fuse_sync_release(struct fuse_inode *fi, struct fuse_file *ff, int flags)
 {
 	WARN_ON(refcount_read(&ff->count) > 1);
+	fuse_passthrough_release(&ff->passthrough);
 	fuse_prepare_release(fi, ff, flags, FUSE_RELEASE);
 	/*
 	 * iput(NULL) is a no-op and since the refcount is 1 and everything's
 	 * synchronous, we are fine with not doing igrab() here"
 	 */
-	fuse_file_put(&fi->inode, ff, true, false);
+	fuse_file_put(fi ? &fi->inode : NULL, ff, true, false);
 }
 EXPORT_SYMBOL_GPL(fuse_sync_release);
 

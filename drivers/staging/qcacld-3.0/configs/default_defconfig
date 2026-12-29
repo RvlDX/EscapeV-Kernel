@@ -724,19 +724,19 @@ CONFIG_ATH_SUPPORT_FLOWMAC_MODULE := n
 #Enable spectral support
 CONFIG_ATH_SUPPORT_SPECTRAL := n
 
-#Define the legacy pktlog
-ifeq ($(CONFIG_REMOVE_PKT_LOG), n)
-ifeq ($(CONFIG_HELIUMPLUS), y)
-CONFIG_PKTLOG_LEGACY := y
-endif
-
-#Customize DSCP_to-UP map based on RFC8325
+# RFC 8325 classification is independent of packet logging.
 ifeq ($(CONFIG_HELIUMPLUS), y)
 CONFIG_WLAN_CUSTOM_DSCP_UP_MAP := y
 CONFIG_WLAN_SEND_DSCP_UP_MAP_TO_FW := y
 endif
 ifeq ($(CONFIG_LITHIUM), y)
 CONFIG_WLAN_CUSTOM_DSCP_UP_MAP := y
+endif
+
+#Define the legacy pktlog
+ifeq ($(CONFIG_REMOVE_PKT_LOG), n)
+ifeq ($(CONFIG_HELIUMPLUS), y)
+CONFIG_PKTLOG_LEGACY := y
 endif
 
 ifeq ($(CONFIG_ROME_IF), sdio)

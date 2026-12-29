@@ -498,12 +498,9 @@ int fuse_passthrough_setup(struct fuse_conn *fc, struct fuse_file *ff,
 		return 0;
 	}
 
-	if (!fc->passthrough)
-		return -EPERM;
-
-	/* Default case, passthrough is not requested */
-	if (openarg->passthrough_fh <= 0)
-		return -EINVAL;
+	/* Legacy requests use a nonzero handle rather than an open flag. */
+	if (!fc->passthrough || !openarg->passthrough_fh)
+		return 0;
 
 	spin_lock(&fc->passthrough_req_lock);
 	passthrough = idr_remove(&fc->passthrough_req, openarg->passthrough_fh);

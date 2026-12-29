@@ -1779,10 +1779,14 @@ static int lpm_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 
 	ret = drm_panel_notifier_register(active_panel, &drm_notifier);
-	if (ret)
-		pr_err("Failed to register drm panel notifier: %d\n", ret);
-	else
+	if (ret) {
+		/* Without panel events, use the normal idle governor policy. */
+		WRITE_ONCE(sleep_disabled, false);
+		pr_warn("Panel notifier registration failed (%d), using normal idle policy\n",
+			ret);
+	} else {
 		pr_info("Registered drm panel notifier\n");
+	}
 #endif
 
 	get_online_cpus();

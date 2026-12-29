@@ -19022,7 +19022,9 @@ static int __wlan_hdd_cfg80211_add_key(struct wiphy *wiphy,
 	bool ft_mode = false;
 	enum wlan_crypto_cipher_type cipher;
 	int errno;
-	struct qdf_mac_addr mac_address;
+	struct qdf_mac_addr mac_address = { 0 };
+	u8 vdev_id;
+	bool has_peer;
 
 	hdd_enter();
 
@@ -19058,30 +19060,33 @@ static int __wlan_hdd_cfg80211_add_key(struct wiphy *wiphy,
 	vdev = hdd_objmgr_get_vdev(adapter);
 	if (!vdev)
 		return -EINVAL;
+	vdev_id = wlan_vdev_get_id(vdev);
 	if (!pairwise && ((adapter->device_mode == QDF_STA_MODE) ||
 	    (adapter->device_mode == QDF_P2P_CLIENT_MODE))) {
 		qdf_mem_copy(mac_address.bytes,
 			     adapter->session.station.conn_info.bssid.bytes,
 			     QDF_MAC_ADDR_SIZE);
-	} else {
-		if (mac_addr)
-			qdf_mem_copy(mac_address.bytes, mac_addr,
-				     QDF_MAC_ADDR_SIZE);
+	} else if (mac_addr) {
+		qdf_mem_copy(mac_address.bytes, mac_addr, QDF_MAC_ADDR_SIZE);
 	}
+	/* A SoftAP group key can arrive without a peer address. */
+	has_peer = is_valid_ether_addr(mac_address.bytes);
 	errno = wlan_cfg80211_store_key(vdev, key_index,
 					(pairwise ?
 					WLAN_CRYPTO_KEY_TYPE_UNICAST :
 					WLAN_CRYPTO_KEY_TYPE_GROUP),
+					pairwise && !mac_addr ? NULL :
 					mac_address.bytes, params);
 	hdd_objmgr_put_vdev(vdev);
 	if (errno)
 		return errno;
 	cipher = osif_nl_to_crypto_cipher_type(params->cipher);
-	if (pairwise)
-		wma_set_peer_ucast_cipher(mac_address.bytes, cipher);
-
-	cdp_peer_flush_frags(cds_get_context(QDF_MODULE_ID_SOC),
-			     wlan_vdev_get_id(vdev), mac_address.bytes);
+	if (has_peer) {
+		if (pairwise)
+			wma_set_peer_ucast_cipher(mac_address.bytes, cipher);
+		cdp_peer_flush_frags(cds_get_context(QDF_MODULE_ID_SOC),
+				     vdev_id, mac_address.bytes);
+	}
 
 	switch (adapter->device_mode) {
 	case QDF_SAP_MODE:
