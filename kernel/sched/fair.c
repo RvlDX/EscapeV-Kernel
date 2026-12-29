@@ -3364,11 +3364,16 @@ void reweight_task(struct task_struct *p, int prio)
 {
 	struct sched_entity *se = &p->se;
 	struct cfs_rq *cfs_rq = cfs_rq_of(se);
-	struct load_weight *load = &se->load;
-	unsigned long weight = scale_load(sched_prio_to_weight[prio]);
+	struct load_weight lw;
 
-	reweight_entity(cfs_rq, se, weight, weight);
-	load->inv_weight = sched_prio_to_wmult[prio];
+#ifdef CONFIG_SCHED_BORE
+	load_weight_of_prio_bore(prio, &lw);
+#else
+	lw.weight = scale_load(sched_prio_to_weight[prio]);
+	lw.inv_weight = sched_prio_to_wmult[prio];
+#endif
+	reweight_entity(cfs_rq, se, lw.weight, lw.weight);
+	se->load.inv_weight = lw.inv_weight;
 }
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -5848,7 +5853,8 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 			update_curr(cfs_rq);
 		if (static_branch_unlikely(&sched_credit_key))
 			bore_note_sleep(p, rq_clock(rq));
-		restart_burst_bore(p);
+		if (p->in_iowait || !(READ_ONCE(p->state) & TASK_UNINTERRUPTIBLE))
+			restart_burst_bore(p);
 	}
 #endif /* CONFIG_SCHED_BORE */
 
@@ -10791,7 +10797,6 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
 {
 	attach_task_cfs_rq(p);
 #ifdef CONFIG_SCHED_BORE
-	reset_task_bore(p);
 	set_load_weight(p, true);
 #endif /* CONFIG_SCHED_BORE */
 

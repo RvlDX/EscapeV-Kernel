@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=760&lines=EEVDF+6.6.y+%2B+BORE+7.0.2+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ;SukiSU-Nova+%2B+SUSFS+v2.4.0+%7C+Multi-Manager+%7C+NoMount+v2.4.0;MGLRU+%2B+Maple+Tree+%2B+SPF+%2B+Lazy+RCU+%2B+FUSE+7.46+%2B+GPU+844.8MHz;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning" alt="EscapeV Highlights" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=760&lines=EEVDF+6.6.y+%2B+BORE+7.0.6+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ;SukiSU-Nova+%2B+SUSFS+v2.4.0+%7C+Multi-Manager+%7C+NoMount+v2.4.1;MGLRU+%2B+Maple+Tree+%2B+SPF+%2B+Lazy+RCU+%2B+FUSE+7.46+%2B+GPU+844.8MHz;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning" alt="EscapeV Highlights" />
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
  [ sm6375 // blair ]      Codename  : veux / peux (Snapdragon 695)
                           Branch    : 17-experimental-susfs
  ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova + SUSFS v2.4.0 + KPM (ABI v2)
-                          VFS       : NoMount v2.4.0 | FUSE ABI 7.46
+                          VFS       : NoMount v2.4.1 | FUSE ABI 7.46
                           Toolchain : Clang 22.1.7 (LLVM=1 ThinLTO LSE)
 ```
 
@@ -38,19 +38,19 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/EEVDF_6.6.y-0d1117?style=for-the-badge&logo=linux&logoColor=a78bfa" alt="EEVDF 6.6.y" />
-  <img src="https://img.shields.io/badge/BORE_7.0.2-0d1117?style=for-the-badge&logo=linux&logoColor=FCC624" alt="BORE 7.0.2" />
+  <img src="https://img.shields.io/badge/BORE_7.0.6-0d1117?style=for-the-badge&logo=linux&logoColor=FCC624" alt="BORE 7.0.6" />
   <img src="https://img.shields.io/badge/Lazy_RCU-0d1117?style=for-the-badge&logo=linux&logoColor=22D3EE" alt="Lazy RCU" />
   <img src="https://img.shields.io/badge/ADIOS_3.3.0_(sda)-0d1117?style=for-the-badge&logo=linux&logoColor=38BDF8" alt="ADIOS 3.3.0" />
   <img src="https://img.shields.io/badge/FUSE_ABI_7.46-0d1117?style=for-the-badge&logo=linux&logoColor=60A5FA" alt="FUSE ABI 7.46" />
   <img src="https://img.shields.io/badge/GPU_844.8_MHz-0d1117?style=for-the-badge&logo=qualcomm&logoColor=4F8BFF" alt="GPU 844.8 MHz" />
-  <img src="https://img.shields.io/badge/LZ4_1.11.1_%2B_ZSTD_1.6.0-0d1117?style=for-the-badge&logo=arm&logoColor=0091BD" alt="LZ4 1.11.1 + ZSTD 1.6.0" />
+  <img src="https://img.shields.io/badge/LZ4_1.12.0_%2B_ZSTD_1.6.0-0d1117?style=for-the-badge&logo=arm&logoColor=0091BD" alt="LZ4 1.12.0 + ZSTD 1.6.0" />
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/SukiSU--Nova-0d1117?style=for-the-badge&logo=android&logoColor=a78bfa" alt="SukiSU-Nova" />
   <img src="https://img.shields.io/badge/SUSFS_v2.4.0-0d1117?style=for-the-badge&logo=linux&logoColor=F43F5E" alt="SUSFS v2.4.0" />
   <img src="https://img.shields.io/badge/Multi--Manager-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="Multi-Manager" />
-  <img src="https://img.shields.io/badge/NoMount_v2.4.0-0d1117?style=for-the-badge&logo=linux&logoColor=34D399" alt="NoMount v2.4.0" />
+  <img src="https://img.shields.io/badge/NoMount_v2.4.1-0d1117?style=for-the-badge&logo=linux&logoColor=34D399" alt="NoMount v2.4.1" />
   <img src="https://img.shields.io/badge/TCP_BBRv3_%2B_CAKE-0d1117?style=for-the-badge&logo=google&logoColor=4285F4" alt="TCP BBRv3 + CAKE" />
   <img src="https://img.shields.io/badge/PPS_13A_Dual--Mode-0d1117?style=for-the-badge&logo=xiaomi&logoColor=FF6900" alt="PPS 13A Dual-Mode" />
 </p>
@@ -64,12 +64,13 @@
 | Spec | `17` (V) | `17-susfs` (VS) | `17-experimental` (E) | `17-experimental-susfs` (ES) *(current)* |
 | :--- | :--- | :--- | :--- | :--- |
 | **Localversion** | `-EscapeV` | `-EscapeV-SUSFS` | `-EscapeV-Experimental` | `-EscapeV-Experimental-SUSFS` |
-| **CPU Scheduler** | CFS + BORE `5.1.0` + Cambyses + CASS | CFS + BORE `5.1.0` + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.2`** + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.2`** + Cambyses + CASS |
+| **CPU Scheduler** | CFS + BORE `5.1.0` + Cambyses + CASS | CFS + BORE `5.1.0` + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.6`** + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.6`** + Cambyses + CASS |
 | **Memory &amp; Reclaim** | MM 5.4 + `kshrinkd` + **Lazy RCU** | MM 5.4 + `kshrinkd` + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` |
 | **Root Stack** | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS Inline Hook, `ADBROOT=y`, **`KPM=y`**) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS Inline Hook, `ADBROOT=y`, **`KPM=y`**, private anon inode) |
 | **Multi-Manager** | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU |
 | **SUSFS** | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=n`) | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=y`) |
-| **VFS Redirect** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.0`** |
+| **VFS Redirect** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** |
+| **K6S display modes** | 120 / 60 Hz | 120 / 60 Hz | 120 / 90 / 60 Hz (90 Hz unverified) | 120 / 90 / 60 Hz (90 Hz unverified) |
 | **I/O, FUSE &amp; GPU** | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` |
 | **Modules / Panic** | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y` (for KPM symbols), `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer |
 
@@ -84,7 +85,7 @@
     <td width="50%" valign="top">
       <h4>Scheduler &amp; CPUFreq</h4>
       <ul>
-        <li><strong>EEVDF <code>6.6.y</code> + BORE <code>7.0.2</code></strong> — <code>CONFIG_SCHED_BORE=y</code> on top of backported EEVDF (deadline-underflow, <code>protect_slice</code>, and <code>switched_to_fair</code> fixes) alongside <strong>Cambyses</strong> and <strong>CASS</strong>.</li>
+        <li><strong>EEVDF <code>6.6.y</code> + BORE <code>7.0.6</code></strong> — <code>CONFIG_SCHED_BORE=y</code> on top of backported EEVDF (deadline-underflow, <code>protect_slice</code>, and <code>switched_to_fair</code> fixes) alongside <strong>Cambyses</strong> and <strong>CASS</strong>.</li>
         <li><strong>Unlocked Little-Core OPPs</strong> — Removed <code>qcom,cpufreq-table-0</code> whitelist in <code>blair.dtsi</code> (<code>qcom,cpufreq-table-1</code> intact).</li>
         <li><strong><code>schedutil</code> Tuning</strong> — Per-cluster rate limits + per-policy <code>1.25x</code> DVFS headroom LUT with quadratic taper below <code>15%</code> util.</li>
       </ul>
@@ -103,8 +104,8 @@
       <h4>Storage, Compression &amp; Filesystems</h4>
       <ul>
         <li><strong>ADIOS <code>3.3.0</code> &amp; Samsung SSG</strong> — <code>sda</code> defaults to <code>adios</code> while <code>sdb+</code> stays on <code>mq-deadline</code>, alongside <strong>SSG</strong>, <strong>Kyber</strong>, and <strong>Block WBT</strong> (<code>BLK_WBT_MQ</code>).</li>
-        <li><strong><a href="https://github.com/lz4/lz4">LZ4 <code>1.11.1</code></a> NEON &amp; ZSTD <code>1.6.0</code></strong> — Upgraded in-kernel decompressors with ARM64 NEON and ZRAM Multi-Comp + Writeback.</li>
-        <li><strong>Filesystems &amp; ARM64</strong> — <strong>FUSE ABI <code>7.46</code></strong> (Linux 7.3.8 stable passthrough), <strong>F2FS</strong> compression, <strong>EROFS</strong> DEFLATE/ZSTD, <strong>NoMount <code>v2.4.0</code></strong> (<code>cd1cc931b</code> with overlay &amp; tmpfs fixes), and <a href="https://github.com/ARM-software/optimized-routines">ARM64 routines</a> + 4x <code>DC ZVA</code> <code>clear_page.S</code>.</li>
+        <li><strong><a href="https://github.com/lz4/lz4">LZ4 <code>1.12.0</code></a> NEON &amp; ZSTD <code>1.6.0</code></strong> — Upgraded in-kernel decompressors with ARM64 NEON and ZRAM Multi-Comp + Writeback.</li>
+        <li><strong>Filesystems &amp; ARM64</strong> — <strong>FUSE ABI <code>7.46</code></strong> (Linux 7.3.8 stable passthrough), <strong>F2FS</strong> compression, <strong>EROFS</strong> DEFLATE/ZSTD, <strong>NoMount <code>v2.4.1</code></strong> (<code>76dd54906</code> with readdir &amp; VFS fixes), and <a href="https://github.com/ARM-software/optimized-routines">ARM64 routines</a> + 4x <code>DC ZVA</code> <code>clear_page.S</code>.</li>
       </ul>
     </td>
     <td width="50%" valign="top">

@@ -4797,14 +4797,14 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	else
 		panel->panel_initialized = true;
 
-	panel->dsi_refresh_flag = 60;
+	panel->dsi_refresh_flag = panel->cur_mode->timing.refresh_rate;
 	if (panel->cur_mode->timing.refresh_rate == 120) {
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_BC_120HZ);
-		if (unlikely(rc))
+		if (unlikely(rc)) {
 			DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_BC_120HZ cmd, rc=%d\n",
 				panel->name, rc);
-		else
-			panel->dsi_refresh_flag = 120;
+			panel->dsi_refresh_flag = 60;
+		}
 	}
 
 	mutex_unlock(&panel->panel_lock);
