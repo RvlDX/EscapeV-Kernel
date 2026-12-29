@@ -786,8 +786,12 @@ void set_load_weight(struct task_struct *p, bool update_load)
 	if (update_load && p->sched_class == &fair_sched_class) {
 		reweight_task(p, prio);
 	} else {
+#ifdef CONFIG_SCHED_BORE
+		load_weight_of_prio_bore(prio, load);
+#else
 		load->weight = scale_load(sched_prio_to_weight[prio]);
 		load->inv_weight = sched_prio_to_wmult[prio];
+#endif
 		p->se.runnable_weight = load->weight;
 	}
 }

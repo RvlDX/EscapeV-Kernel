@@ -13,7 +13,7 @@
 #define SCHED_BORE_AUTHOR   "Masahito Suzuki"
 #define SCHED_BORE_PROGNAME "BORE CPU Scheduler modification"
 
-#define SCHED_BORE_VERSION  "7.0.2"
+#define SCHED_BORE_VERSION  "7.0.6"
 
 extern u8   __read_mostly sched_bore;
 DECLARE_STATIC_KEY_TRUE(sched_bore_key);
@@ -39,6 +39,7 @@ static inline u8 bore_score(struct task_struct *p)
 }
 
 extern u8   effective_prio_bore(struct task_struct *p);
+extern void load_weight_of_prio_bore(int prio, struct load_weight *lw);
 extern void update_curr_bore(struct task_struct *p, u64 delta_exec);
 extern void restart_burst_bore(struct task_struct *p);
 extern void restart_burst_rescale_deadline_bore(struct task_struct *p);
