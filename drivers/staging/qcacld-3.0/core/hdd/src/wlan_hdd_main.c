@@ -14826,9 +14826,11 @@ static int hdd_deconfigure_cds(struct hdd_context *hdd_ctx)
 		ret = -EINVAL;
 	}
 
-	if (ucfg_ipa_uc_ol_deinit(hdd_ctx->pdev) != QDF_STATUS_SUCCESS) {
-		hdd_err("Failed to disconnect pipes");
-		ret = -EINVAL;
+	qdf_status = ucfg_ipa_uc_ol_deinit(hdd_ctx->pdev);
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
+		hdd_err("IPA teardown failed: %d", qdf_status);
+		if (!ret)
+			ret = -EIO;
 	}
 
 	hdd_exit();
@@ -14857,7 +14859,7 @@ int hdd_wlan_stop_modules(struct hdd_context *hdd_ctx, bool ftm_mode)
 	qdf_device_t qdf_ctx;
 	QDF_STATUS qdf_status;
 	bool is_recovery_stop = cds_is_driver_recovering();
-	int ret = 0;
+	int ret = 0, deconfig_err = 0;
 	int debugfs_threads;
 	struct target_psoc_info *tgt_hdl;
 
@@ -14912,12 +14914,16 @@ int hdd_wlan_stop_modules(struct hdd_context *hdd_ctx, bool ftm_mode)
 		hdd_skip_acs_scan_timer_deinit(hdd_ctx);
 
 		hdd_disable_power_management(hdd_ctx);
-		if (hdd_deconfigure_cds(hdd_ctx)) {
-			hdd_err("Failed to de-configure CDS");
-			QDF_ASSERT(0);
-			ret = -EINVAL;
+		deconfig_err = hdd_deconfigure_cds(hdd_ctx);
+		if (deconfig_err) {
+			/* An IPA I/O failure still requires the remaining teardown. */
+			if (deconfig_err != -EIO) {
+				hdd_err("Failed to de-configure CDS");
+				QDF_ASSERT(0);
+			}
+		} else {
+			hdd_debug("Successfully disabled the CDS modules");
 		}
-		hdd_debug("successfully Disabled the CDS modules!");
 
 		break;
 	default:
@@ -15048,7 +15054,7 @@ int hdd_wlan_stop_modules(struct hdd_context *hdd_ctx, bool ftm_mode)
 done:
 	hdd_exit();
 
-	return ret;
+	return deconfig_err ? deconfig_err : ret;
 }
 
 #ifdef WLAN_FEATURE_MEMDUMP_ENABLE

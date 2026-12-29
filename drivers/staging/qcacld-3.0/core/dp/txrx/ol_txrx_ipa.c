@@ -280,56 +280,90 @@ QDF_STATUS ol_txrx_ipa_disable_autonomy(struct cdp_soc_t *soc_hdl,
 	return QDF_STATUS_SUCCESS;
 }
 
+static QDF_STATUS ol_txrx_ipa_release_tx(qdf_mem_info_t *table, uint32_t count)
+{
+	uint32_t i;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!count)
+		return status;
+	if (cds_smmu_map_unmap(false, count, table))
+		return QDF_STATUS_E_FAILURE;
+
+	/* IPA3 returns the unmapped byte count in each entry, not errno. */
+	for (i = 0; i < count; i++) {
+		size_t len = PAGE_ALIGN(table[i].size +
+					offset_in_page(table[i].pa));
+
+		if (table[i].result < 0 || (size_t)table[i].result != len) {
+			ol_txrx_err("TX IOVA %lx: released %d of %zu bytes",
+				    table[i].iova, table[i].result, len);
+			status = QDF_STATUS_E_FAILURE;
+		}
+	}
+	return status;
+}
+
 static QDF_STATUS __ol_txrx_ipa_tx_buf_smmu_mapping(struct ol_txrx_pdev_t *pdev,
 						    bool create)
 {
-	uint32_t index;
-	uint32_t unmap_cnt = 0;
-	uint32_t tx_buffer_cnt;
-	QDF_STATUS ret = QDF_STATUS_SUCCESS;
-	struct htt_pdev_t *htt_pdev = pdev->htt_pdev;
-	qdf_mem_info_t *mem_map_table = NULL, *mem_info = NULL;
+	struct htt_pdev_t *htt = pdev->htt_pdev;
+	qdf_mem_info_t *table;
+	uint32_t i, count = 0, mapped = 0;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
-	if (!htt_pdev) {
-		ol_txrx_err("htt_pdev is NULL");
+	if (!htt)
 		return QDF_STATUS_E_FAILURE;
-	}
-
-	if (!qdf_mem_smmu_s1_enabled(htt_pdev->osdev)) {
-		ol_txrx_info("SMMU-S1 mapping is disabled");
+	if (create && !qdf_mem_smmu_s1_enabled(htt->osdev))
 		return QDF_STATUS_SUCCESS;
+	if (htt->ipa_uc_tx_rsc.ipa_smmu_mapped == create)
+		return create ? QDF_STATUS_E_BUSY : QDF_STATUS_SUCCESS;
+
+	table = qdf_mem_map_table_alloc(htt->ipa_uc_tx_rsc.alloc_tx_buf_cnt);
+	if (!table)
+		return QDF_STATUS_E_NOMEM;
+	for (i = 0; i < htt->ipa_uc_tx_rsc.alloc_tx_buf_cnt; i++) {
+		if (!htt->ipa_uc_tx_rsc.tx_buf_pool_strg[i])
+			continue;
+		table[count] = htt->ipa_uc_tx_rsc.tx_buf_pool_strg[i]->mem_info;
+		table[count++].result = -EIO;
 	}
 
-	tx_buffer_cnt = htt_pdev->ipa_uc_tx_rsc.alloc_tx_buf_cnt;
-	mem_map_table = qdf_mem_map_table_alloc(tx_buffer_cnt);
-	if (!mem_map_table) {
-		ol_txrx_err("Failed to allocate memory");
-		return QDF_STATUS_E_FAILURE;
+	if (!create) {
+		status = ol_txrx_ipa_release_tx(table, count);
+		if (!status)
+			htt->ipa_uc_tx_rsc.ipa_smmu_mapped = false;
+		goto out;
 	}
-	mem_info = mem_map_table;
 
-	for (index = 0; index < tx_buffer_cnt; index++) {
-		if (htt_pdev->ipa_uc_tx_rsc.tx_buf_pool_strg[index]) {
-			*mem_info = htt_pdev->ipa_uc_tx_rsc.
-					tx_buf_pool_strg[index]->mem_info;
-			mem_info++;
-			unmap_cnt++;
+	if (!count || cds_smmu_map_unmap(true, count, table))
+		status = QDF_STATUS_E_FAILURE;
+	for (i = 0; i < count; i++) {
+		if (table[i].result) {
+			status = QDF_STATUS_E_FAILURE;
+			continue;
 		}
+		table[mapped++] = table[i];
 	}
-
-	ret = cds_smmu_map_unmap(create, unmap_cnt, mem_map_table);
-	qdf_assert_always(!ret);
-	qdf_mem_free(mem_map_table);
-	htt_pdev->ipa_uc_tx_rsc.ipa_smmu_mapped = create;
-	ol_txrx_info("smmu_map_unmap:%d of %d Tx buffers", create, unmap_cnt);
-
-	return ret;
+	if (status) {
+		ol_txrx_err("Mapped %u of %u TX buffers", mapped, count);
+		if (ol_txrx_ipa_release_tx(table, mapped)) {
+			/* Do not remap a pool with unresolved translations. */
+			htt->ipa_uc_tx_rsc.ipa_smmu_mapped = true;
+			ol_txrx_err("TX rollback incomplete");
+			status = QDF_STATUS_E_FAULT;
+		}
+	} else {
+		htt->ipa_uc_tx_rsc.ipa_smmu_mapped = true;
+	}
+out:
+	qdf_mem_free(table);
+	return status;
 }
 
 QDF_STATUS ol_txrx_ipa_tx_buf_smmu_mapping(struct cdp_soc_t *soc_hdl,
 					   uint8_t pdev_id)
 {
-	QDF_STATUS ret;
 	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
 	ol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);
 
@@ -338,19 +372,12 @@ QDF_STATUS ol_txrx_ipa_tx_buf_smmu_mapping(struct cdp_soc_t *soc_hdl,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!qdf_mem_smmu_s1_enabled(pdev->htt_pdev->osdev)) {
-		ol_txrx_err("SMMU S1 disabled");
-		return QDF_STATUS_SUCCESS;
-	}
-	ret = __ol_txrx_ipa_tx_buf_smmu_mapping(pdev, true);
-
-	return ret;
+	return __ol_txrx_ipa_tx_buf_smmu_mapping(pdev, true);
 }
 
 QDF_STATUS ol_txrx_ipa_tx_buf_smmu_unmapping(struct cdp_soc_t *soc_hdl,
 					     uint8_t pdev_id)
 {
-	QDF_STATUS ret;
 	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
 	ol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);
 
@@ -359,13 +386,57 @@ QDF_STATUS ol_txrx_ipa_tx_buf_smmu_unmapping(struct cdp_soc_t *soc_hdl,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!qdf_mem_smmu_s1_enabled(pdev->htt_pdev->osdev)) {
-		ol_txrx_err("SMMU S1 disabled");
+	return __ol_txrx_ipa_tx_buf_smmu_mapping(pdev, false);
+}
+
+static QDF_STATUS ol_txrx_ipa_release_doorbells(struct ol_txrx_ipa_resources *res,
+					       qdf_device_t osdev, bool mapped)
+{
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (mapped && res->rx_ready_doorbell_dmaaddr &&
+	    pld_smmu_unmap(osdev->dev, res->rx_ready_doorbell_dmaaddr,
+			   sizeof(uint32_t))) {
+		ol_txrx_err("RX doorbell unmap failed");
+		status = QDF_STATUS_E_FAILURE;
+	} else {
+		res->rx_ready_doorbell_dmaaddr = 0;
+	}
+	if (mapped && res->tx_comp_doorbell_dmaaddr &&
+	    pld_smmu_unmap(osdev->dev, res->tx_comp_doorbell_dmaaddr,
+			   sizeof(uint32_t))) {
+		ol_txrx_err("TX doorbell unmap failed");
+		status = QDF_STATUS_E_FAILURE;
+	} else {
+		res->tx_comp_doorbell_dmaaddr = 0;
+	}
+	return status;
+}
+
+static QDF_STATUS ol_txrx_ipa_set_doorbells(struct ol_txrx_ipa_resources *res,
+					   qdf_device_t osdev, bool map,
+					   qdf_dma_addr_t tx, qdf_dma_addr_t rx)
+{
+	uint32_t iova = 0;
+
+	if (!map) {
+		res->tx_comp_doorbell_dmaaddr = tx;
+		res->rx_ready_doorbell_dmaaddr = rx;
 		return QDF_STATUS_SUCCESS;
 	}
-	ret = __ol_txrx_ipa_tx_buf_smmu_mapping(pdev, false);
 
-	return ret;
+	/* Never publish a physical address in a slot owned by the IOMMU. */
+	if (pld_smmu_map(osdev->dev, tx, &iova, sizeof(uint32_t)) || !iova)
+		return QDF_STATUS_E_FAILURE;
+	res->tx_comp_doorbell_dmaaddr = iova;
+	iova = 0;
+	if (pld_smmu_map(osdev->dev, rx, &iova, sizeof(uint32_t)) || !iova) {
+		if (ol_txrx_ipa_release_doorbells(res, osdev, true))
+			return QDF_STATUS_E_FAULT;
+		return QDF_STATUS_E_FAILURE;
+	}
+	res->rx_ready_doorbell_dmaaddr = iova;
+	return QDF_STATUS_SUCCESS;
 }
 
 #ifdef CONFIG_IPA_WDI_UNIFIED_API
@@ -675,7 +746,7 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 	qdf_ipa_wdi_conn_in_params_t *pipe_in = NULL;
 	qdf_ipa_wdi_conn_out_params_t pipe_out;
 	qdf_device_t osdev = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
-	uint32_t tx_comp_db_dmaaddr = 0, rx_rdy_db_dmaaddr = 0;
+	QDF_STATUS status;
 	int ret;
 
 	if (!pdev) {
@@ -694,6 +765,11 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		return QDF_STATUS_E_NOMEM;
 
 	ipa_res = &pdev->ipa_resource;
+	if (ipa_res->tx_comp_doorbell_dmaaddr ||
+	    ipa_res->rx_ready_doorbell_dmaaddr) {
+		qdf_mem_free(pipe_in);
+		return QDF_STATUS_E_BUSY;
+	}
 	qdf_mem_zero(pipe_in, sizeof(*pipe_in));
 	qdf_mem_zero(&pipe_out, sizeof(pipe_out));
 
@@ -771,48 +847,19 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		  (unsigned int)
 			QDF_IPA_WDI_CONN_OUT_PARAMS_RX_UC_DB_PA(&pipe_out));
 
-	ipa_res->tx_comp_doorbell_dmaaddr =
-		QDF_IPA_WDI_CONN_OUT_PARAMS_TX_UC_DB_PA(&pipe_out);
-	ipa_res->rx_ready_doorbell_dmaaddr =
-		QDF_IPA_WDI_CONN_OUT_PARAMS_RX_UC_DB_PA(&pipe_out);
-
-	if (is_smmu_enabled) {
-		ret = pld_smmu_map(osdev->dev,
-				   ipa_res->tx_comp_doorbell_dmaaddr,
-				   &tx_comp_db_dmaaddr, sizeof(uint32_t));
-		if (ret) {
-			QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-				  "%s: tx_comp doorbell smmu map failed: ret=%d",
-				  __func__, ret);
-			ipa_res->tx_comp_doorbell_dmaaddr = 0;
-			ipa_res->rx_ready_doorbell_dmaaddr = 0;
-			qdf_ipa_wdi_disconn_pipes();
-			qdf_mem_free(pipe_in);
-			return QDF_STATUS_E_FAILURE;
-		}
-		ipa_res->tx_comp_doorbell_dmaaddr = tx_comp_db_dmaaddr;
-
-		ret = pld_smmu_map(osdev->dev,
-				   ipa_res->rx_ready_doorbell_dmaaddr,
-				   &rx_rdy_db_dmaaddr, sizeof(uint32_t));
-		if (ret) {
-			QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-				  "%s: rx_ready doorbell smmu map failed: ret=%d",
-				  __func__, ret);
-			pld_smmu_unmap(osdev->dev,
-				       ipa_res->tx_comp_doorbell_dmaaddr,
-				       sizeof(uint32_t));
-			ipa_res->tx_comp_doorbell_dmaaddr = 0;
-			ipa_res->rx_ready_doorbell_dmaaddr = 0;
-			qdf_ipa_wdi_disconn_pipes();
-			qdf_mem_free(pipe_in);
-			return QDF_STATUS_E_FAILURE;
-		}
-		ipa_res->rx_ready_doorbell_dmaaddr = rx_rdy_db_dmaaddr;
+	/* Unified WDI has no client handles. Return the setup-time mapping
+	 * mode as an opaque cleanup cookie, independent of osdev state.
+	 */
+	*p_tx_pipe_handle = is_smmu_enabled;
+	status = ol_txrx_ipa_set_doorbells(ipa_res, osdev, is_smmu_enabled,
+			QDF_IPA_WDI_CONN_OUT_PARAMS_TX_UC_DB_PA(&pipe_out),
+			QDF_IPA_WDI_CONN_OUT_PARAMS_RX_UC_DB_PA(&pipe_out));
+	if (status && qdf_ipa_wdi_disconn_pipes()) {
+		ol_txrx_err("WDI disconnect during setup rollback failed");
+		status = QDF_STATUS_E_FAULT;
 	}
-
 	qdf_mem_free(pipe_in);
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 /**
@@ -828,56 +875,20 @@ QDF_STATUS ol_txrx_ipa_cleanup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 			       uint32_t tx_pipe_handle,
 			       uint32_t rx_pipe_handle)
 {
-	int ret;
-	struct ol_txrx_ipa_resources *ipa_res;
-	struct ol_txrx_soc_t *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
 	qdf_device_t osdev = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
-	ol_txrx_pdev_handle pdev;
+	ol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);
+	QDF_STATUS status;
 
-	if (!soc || !osdev) {
-		ol_txrx_err("%s invalid instance", __func__);
+	if (!pdev || !osdev)
+		return QDF_STATUS_E_FAILURE;
+	status = ol_txrx_ipa_release_doorbells(&pdev->ipa_resource, osdev,
+					      tx_pipe_handle != 0);
+	if (qdf_ipa_wdi_disconn_pipes()) {
+		ol_txrx_err("WDI disconnect failed");
 		return QDF_STATUS_E_FAILURE;
 	}
-
-	pdev = ol_txrx_get_pdev_from_pdev_id(soc, OL_TXRX_PDEV_ID);
-	if (!pdev) {
-		ol_txrx_err("%s NULL pdev invalid instance", __func__);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	ipa_res = &pdev->ipa_resource;
-	if (osdev->smmu_s1_enabled) {
-		if (ipa_res->rx_ready_doorbell_dmaaddr) {
-			ret = pld_smmu_unmap(osdev->dev,
-					     ipa_res->rx_ready_doorbell_dmaaddr,
-					     sizeof(uint32_t));
-			if (ret)
-				ol_txrx_err("%s rx_ready, smmu unmap failed",
-					    __func__);
-			ipa_res->rx_ready_doorbell_dmaaddr = 0;
-		}
-
-		if (ipa_res->tx_comp_doorbell_dmaaddr) {
-			ret = pld_smmu_unmap(osdev->dev,
-					     ipa_res->tx_comp_doorbell_dmaaddr,
-					     sizeof(uint32_t));
-			if (ret)
-				ol_txrx_err("%s tx_comp, smmu unmap failed",
-					    __func__);
-			ipa_res->tx_comp_doorbell_dmaaddr = 0;
-		}
-	}
-
-	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
-		  "%s: Disconnect IPA pipe", __func__);
-	ret = qdf_ipa_wdi_disconn_pipes();
-	if (ret) {
-		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-			  "ipa_wdi_disconn_pipes failed: ret=%d", ret);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 /**
@@ -1225,7 +1236,8 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 	struct ol_txrx_ipa_resources *ipa_res;
 	qdf_ipa_wdi_in_params_t pipe_in;
 	qdf_ipa_wdi_out_params_t pipe_out;
-	uint32_t tx_comp_db_dmaaddr = 0, rx_rdy_db_dmaaddr = 0;
+	QDF_STATUS status;
+	qdf_dma_addr_t tx_pa;
 	int ret;
 
 	if (!pdev) {
@@ -1240,6 +1252,9 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 	}
 
 	ipa_res = &pdev->ipa_resource;
+	if (ipa_res->tx_comp_doorbell_dmaaddr ||
+	    ipa_res->rx_ready_doorbell_dmaaddr)
+		return QDF_STATUS_E_BUSY;
 	qdf_mem_zero(&pipe_in, sizeof(pipe_in));
 	qdf_mem_zero(&pipe_out, sizeof(pipe_out));
 
@@ -1281,8 +1296,7 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		"%s CONS DB pipe out 0x%x TX PIPE Handle 0x%x", __func__,
 		(unsigned int)QDF_IPA_PIPE_OUT_UC_DOOR_BELL_PA(&pipe_out),
 		pipe_out.clnt_hdl);
-	ipa_res->tx_comp_doorbell_dmaaddr =
-		QDF_IPA_PIPE_OUT_UC_DOOR_BELL_PA(&pipe_out);
+	tx_pa = QDF_IPA_PIPE_OUT_UC_DOOR_BELL_PA(&pipe_out);
 	/* WLAN TX PIPE Handle */
 	ipa_res->tx_pipe_handle = QDF_IPA_PIPE_OUT_CLNT_HDL(&pipe_out);
 	*p_tx_pipe_handle = QDF_IPA_PIPE_OUT_CLNT_HDL(&pipe_out);
@@ -1316,24 +1330,26 @@ QDF_STATUS ol_txrx_ipa_setup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 	if (ret) {
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
 		    "ipa_connect_wdi_pipe: Rx pipe setup failed: ret=%d", ret);
-		return QDF_STATUS_E_FAILURE;
+		status = QDF_STATUS_E_FAILURE;
+		goto disconnect_tx;
 	}
-	ipa_res->rx_ready_doorbell_dmaaddr =
-		QDF_IPA_PIPE_OUT_UC_DOOR_BELL_PA(&pipe_out);
 	ipa_res->rx_pipe_handle = QDF_IPA_PIPE_OUT_CLNT_HDL(&pipe_out);
-	*p_rx_pipe_handle = QDF_IPA_PIPE_OUT_CLNT_HDL(&pipe_out);
-
-	if (qdf_mem_smmu_s1_enabled(osdev)) {
-		pld_smmu_map(osdev->dev, ipa_res->tx_comp_doorbell_dmaaddr,
-			     &tx_comp_db_dmaaddr, sizeof(uint32_t));
-		ipa_res->tx_comp_doorbell_dmaaddr = tx_comp_db_dmaaddr;
-
-		pld_smmu_map(osdev->dev, ipa_res->rx_ready_doorbell_dmaaddr,
-			     &rx_rdy_db_dmaaddr, sizeof(uint32_t));
-		ipa_res->rx_ready_doorbell_dmaaddr = rx_rdy_db_dmaaddr;
+	*p_rx_pipe_handle = ipa_res->rx_pipe_handle;
+	status = ol_txrx_ipa_set_doorbells(ipa_res, osdev,
+			qdf_mem_smmu_s1_enabled(osdev), tx_pa,
+			QDF_IPA_PIPE_OUT_UC_DOOR_BELL_PA(&pipe_out));
+	if (!status)
+		return status;
+	if (qdf_ipa_disconnect_wdi_pipe(*p_rx_pipe_handle)) {
+		ol_txrx_err("RX disconnect during rollback failed");
+		status = QDF_STATUS_E_FAULT;
 	}
-
-	return QDF_STATUS_SUCCESS;
+disconnect_tx:
+	if (qdf_ipa_disconnect_wdi_pipe(*p_tx_pipe_handle)) {
+		ol_txrx_err("TX disconnect during rollback failed");
+		status = QDF_STATUS_E_FAULT;
+	}
+	return status;
 }
 
 /**
@@ -1349,31 +1365,24 @@ QDF_STATUS ol_txrx_ipa_cleanup(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 			       uint32_t tx_pipe_handle,
 			       uint32_t rx_pipe_handle)
 {
-	int ret;
+	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
+	qdf_device_t osdev = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
+	ol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);
+	QDF_STATUS status;
 
-	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
-		    "%s: Disconnect TX PIPE tx_pipe_handle=0x%x",
-		    __func__, tx_pipe_handle);
-	ret = qdf_ipa_disconnect_wdi_pipe(tx_pipe_handle);
-	if (ret) {
-		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-		    "ipa_disconnect_wdi_pipe: Tx pipe cleanup failed: ret=%d",
-		    ret);
+	if (!pdev || !osdev)
 		return QDF_STATUS_E_FAILURE;
+	status = ol_txrx_ipa_release_doorbells(&pdev->ipa_resource, osdev,
+					      qdf_mem_smmu_s1_enabled(osdev));
+	if (qdf_ipa_disconnect_wdi_pipe(tx_pipe_handle)) {
+		ol_txrx_err("TX pipe cleanup failed");
+		status = QDF_STATUS_E_FAILURE;
 	}
-
-	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
-		    "%s: Disconnect RX PIPE rx_pipe_handle=0x%x",
-		    __func__, rx_pipe_handle);
-	ret = qdf_ipa_disconnect_wdi_pipe(rx_pipe_handle);
-	if (ret) {
-		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
-		    "ipa_disconnect_wdi_pipe: Rx pipe cleanup failed: ret=%d",
-		    ret);
-		return QDF_STATUS_E_FAILURE;
+	if (qdf_ipa_disconnect_wdi_pipe(rx_pipe_handle)) {
+		ol_txrx_err("RX pipe cleanup failed");
+		status = QDF_STATUS_E_FAILURE;
 	}
-
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 /**

@@ -152,37 +152,24 @@ static void wlan_ipa_uc_loaded_uc_cb(void *priv_ctxt)
 
 	ipa_ctx = priv_ctxt;
 
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	if (qdf_atomic_read(&ipa_ctx->deinit_in_prog))
+		goto unlock;
+	if (!ipa_ctx->uc_work_ready) {
+		ipa_ctx->uc_ready_pending = true;
+		goto unlock;
+	}
 	uc_op_work = &ipa_ctx->uc_op_work[WLAN_IPA_UC_OPCODE_UC_READY];
-	if (!list_empty(&uc_op_work->work.work.entry)) {
-		/* uc_op_work is not initialized yet */
-		ipa_ctx->uc_loaded = true;
-		return;
-	}
-
-	msg = qdf_mem_malloc(sizeof(*msg));
-	if (!msg)
-		return;
-
-	msg->op_code = WLAN_IPA_UC_OPCODE_UC_READY;
-
-	/* When the same uC OPCODE is already pended, just return */
 	if (uc_op_work->msg)
-		goto done;
-
+		goto unlock;
+	msg = qdf_mem_malloc_atomic(sizeof(*msg));
+	if (!msg)
+		goto unlock;
+	msg->op_code = WLAN_IPA_UC_OPCODE_UC_READY;
 	uc_op_work->msg = msg;
-
-	if (!qdf_atomic_read(&ipa_ctx->deinit_in_prog)) {
-		qdf_sched_work(0, &uc_op_work->work);
-	} else {
-		uc_op_work->msg = NULL;
-		goto done;
-	}
-
-	/* work handler will free the msg buffer */
-	return;
-
-done:
-	qdf_mem_free(msg);
+	qdf_sched_work(0, &uc_op_work->work);
+unlock:
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 }
 
 struct wlan_ipa_priv *wlan_ipa_get_obj_context(void)
@@ -544,7 +531,9 @@ static inline QDF_STATUS wlan_ipa_wdi_init(struct wlan_ipa_priv *ipa_ctx)
 
 	if (QDF_IPA_WDI_INIT_OUT_PARAMS_IS_UC_READY(&out)) {
 		ipa_debug("IPA uC READY");
-		ipa_ctx->uc_loaded = true;
+		qdf_spin_lock_bh(&ipa_ctx->q_lock);
+		ipa_ctx->uc_ready_pending = true;
+		qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 	} else {
 		ipa_info("IPA uc not ready");
 		return QDF_STATUS_E_BUSY;
@@ -794,7 +783,9 @@ static inline QDF_STATUS wlan_ipa_wdi_init(struct wlan_ipa_priv *ipa_ctx)
 
 	if (true == uc_ready_param.is_uC_ready) {
 		ipa_info("UC Ready");
-		ipa_ctx->uc_loaded = true;
+		qdf_spin_lock_bh(&ipa_ctx->q_lock);
+		ipa_ctx->uc_ready_pending = true;
+		qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 	} else {
 		return QDF_STATUS_E_BUSY;
 	}
@@ -3386,24 +3377,14 @@ QDF_STATUS wlan_ipa_setup(struct wlan_ipa_priv *ipa_ctx,
 		ipa_ctx->wdi_enabled = false;
 
 		status = wlan_ipa_wdi_init(ipa_ctx);
-		if (status == QDF_STATUS_SUCCESS) {
-			/* Setup IPA system pipes */
-			if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
-				ret = wlan_ipa_setup_sys_pipe(ipa_ctx);
-				if (ret)
-					goto ipa_wdi_destroy;
-
-				qdf_create_work(0, &ipa_ctx->mcc_work,
-						wlan_ipa_mcc_work_handler,
-						ipa_ctx);
-			}
-		} else if (status == QDF_STATUS_E_BUSY) {
+		if (status == QDF_STATUS_E_BUSY) {
 			ret = wlan_ipa_uc_send_wdi_control_msg(false);
 			if (ret) {
 				ipa_err("IPA WDI msg send failed: ret=%d", ret);
+				wlan_ipa_wdi_cleanup();
 				goto ipa_wdi_destroy;
 			}
-		} else {
+		} else if (status) {
 			ipa_err("IPA WDI init failed: ret=%d", status);
 			goto ipa_wdi_destroy;
 		}
@@ -3480,16 +3461,16 @@ QDF_STATUS wlan_ipa_cleanup(struct wlan_ipa_priv *ipa_ctx)
 	if (!wlan_ipa_uc_is_enabled(ipa_ctx->config))
 		wlan_ipa_teardown_sys_pipe(ipa_ctx);
 
-	/* Teardown IPA sys_pipe for MCC */
-	if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
+	if (ipa_ctx->uc_sys_pipes) {
+		qdf_cancel_work(&ipa_ctx->mcc_work);
 		wlan_ipa_teardown_sys_pipe(ipa_ctx);
-		if (ipa_ctx->uc_loaded)
-			qdf_cancel_work(&ipa_ctx->mcc_work);
 	}
 
 	wlan_ipa_wdi_destroy_rm(ipa_ctx);
 
 	wlan_ipa_flush(ipa_ctx);
+	if (wlan_ipa_uc_is_enabled(ipa_ctx->config))
+		wlan_ipa_wdi_cleanup();
 
 	qdf_spinlock_destroy(&ipa_ctx->pm_lock);
 	qdf_spinlock_destroy(&ipa_ctx->q_lock);
@@ -3502,7 +3483,6 @@ QDF_STATUS wlan_ipa_cleanup(struct wlan_ipa_priv *ipa_ctx)
 	}
 
 	if (wlan_ipa_uc_is_enabled(ipa_ctx->config)) {
-		wlan_ipa_wdi_cleanup();
 		qdf_mutex_destroy(&ipa_ctx->event_lock);
 		qdf_mutex_destroy(&ipa_ctx->ipa_lock);
 		qdf_list_destroy(&ipa_ctx->pending_event);
@@ -3552,11 +3532,92 @@ void wlan_ipa_set_mcc_mode(struct wlan_ipa_priv *ipa_ctx, bool mcc_mode)
 	if (!wlan_ipa_uc_sta_is_enabled(ipa_ctx->config))
 		return;
 
-	if (ipa_ctx->mcc_mode == mcc_mode)
-		return;
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	if (ipa_ctx->uc_sys_pipes && !qdf_atomic_read(&ipa_ctx->deinit_in_prog) &&
+	    ipa_ctx->mcc_mode != mcc_mode) {
+		ipa_ctx->mcc_mode = mcc_mode;
+		qdf_sched_work(0, &ipa_ctx->mcc_work);
+	}
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
+}
 
-	ipa_ctx->mcc_mode = mcc_mode;
-	qdf_sched_work(0, &ipa_ctx->mcc_work);
+static QDF_STATUS wlan_ipa_release_wdi(struct wlan_ipa_priv *ipa_ctx)
+{
+	QDF_STATUS status = ipa_ctx->wdi_cleanup_status;
+	QDF_STATUS ret;
+
+	/* A failed batch may have released a subset. Never replay it. */
+	if (status)
+		return status;
+	ipa_ctx->uc_loaded = false;
+	if (ipa_ctx->tx_buf_mapped) {
+		status = cdp_ipa_tx_buf_smmu_unmapping(ipa_ctx->dp_soc,
+						       ipa_ctx->dp_pdev_id);
+		if (!status)
+			ipa_ctx->tx_buf_mapped = false;
+	}
+	if (ipa_ctx->wdi_connected) {
+		ret = cdp_ipa_cleanup(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id,
+				      ipa_ctx->tx_pipe_handle,
+				      ipa_ctx->rx_pipe_handle);
+		if (!ret)
+			ipa_ctx->wdi_connected = false;
+		if (!status)
+			status = ret;
+	}
+	if (status)
+		ipa_err("WDI cleanup incomplete: %d", status);
+	ipa_ctx->wdi_cleanup_status = status;
+	return status;
+}
+
+static QDF_STATUS wlan_ipa_connect_wdi(struct wlan_ipa_priv *ipa_ctx,
+				       qdf_device_t osdev)
+{
+	QDF_STATUS status;
+
+	if (ipa_ctx->wdi_cleanup_status)
+		return ipa_ctx->wdi_cleanup_status;
+	if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
+		if (wlan_ipa_setup_sys_pipe(ipa_ctx))
+			return QDF_STATUS_E_FAILURE;
+		qdf_create_work(0, &ipa_ctx->mcc_work,
+				wlan_ipa_mcc_work_handler, ipa_ctx);
+	}
+	status = wlan_ipa_wdi_setup(ipa_ctx, osdev);
+	if (status)
+		goto fail;
+	ipa_ctx->wdi_connected = true;
+	if (wlan_ipa_wdi_is_smmu_enabled(ipa_ctx, osdev)) {
+		status = cdp_ipa_tx_buf_smmu_mapping(ipa_ctx->dp_soc,
+						     ipa_ctx->dp_pdev_id);
+		if (status)
+			goto fail;
+		ipa_ctx->tx_buf_mapped = true;
+	}
+	status = cdp_ipa_set_doorbell_paddr(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id);
+	if (status)
+		goto fail;
+	wlan_ipa_init_metering(ipa_ctx);
+	if (QDF_IS_STATUS_ERROR(wlan_ipa_init_perf_level(ipa_ctx)))
+		ipa_err("Failed to init perf level");
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	ipa_ctx->uc_sys_pipes = wlan_ipa_uc_sta_is_enabled(ipa_ctx->config);
+	ipa_ctx->uc_loaded = true;
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
+	return QDF_STATUS_SUCCESS;
+
+fail:
+	ipa_err("WDI setup failed: %d", status);
+	wlan_ipa_release_wdi(ipa_ctx);
+	/* The datapath could not unwind a partially acquired resource. */
+	if (status == QDF_STATUS_E_FAULT && !ipa_ctx->wdi_cleanup_status)
+		ipa_ctx->wdi_cleanup_status = status;
+	if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
+		qdf_cancel_work(&ipa_ctx->mcc_work);
+		wlan_ipa_teardown_sys_pipe(ipa_ctx);
+	}
+	return status;
 }
 
 /**
@@ -3576,7 +3637,9 @@ static void wlan_ipa_uc_loaded_handler(struct wlan_ipa_priv *ipa_ctx)
 
 	ipa_info("UC READY");
 
-	if (true == ipa_ctx->uc_loaded) {
+	if (qdf_atomic_read(&ipa_ctx->deinit_in_prog))
+		return;
+	if (ipa_ctx->uc_loaded) {
 		ipa_info("UC already loaded");
 		return;
 	}
@@ -3586,38 +3649,9 @@ static void wlan_ipa_uc_loaded_handler(struct wlan_ipa_priv *ipa_ctx)
 		return;
 	}
 
-	if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
-		/* Setup IPA system pipes */
-		status = wlan_ipa_setup_sys_pipe(ipa_ctx);
-		if (status) {
-			ipa_err("Fail to setup sys pipes (status=%d)", status);
-			return;
-		}
-		qdf_create_work(0, &ipa_ctx->mcc_work,
-				wlan_ipa_mcc_work_handler, ipa_ctx);
-	}
-
-	/* Connect pipe */
-	status = wlan_ipa_wdi_setup(ipa_ctx, qdf_dev);
-	if (status) {
-		ipa_err("Failure to setup IPA pipes (status=%d)",
-			status);
-		goto connect_pipe_fail;
-	}
-	/* Setup the Tx buffer SMMU mapings */
-	status = cdp_ipa_tx_buf_smmu_mapping(ipa_ctx->dp_soc,
-					     ipa_ctx->dp_pdev_id);
-	if (status) {
-		ipa_err("Failure to map Tx buffers for IPA(status=%d)",
-			status);
-		goto smmu_map_fail;
-	}
-	ipa_info("TX buffers mapped to IPA");
-	cdp_ipa_set_doorbell_paddr(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id);
-	wlan_ipa_init_metering(ipa_ctx);
-
-	if (QDF_IS_STATUS_ERROR(wlan_ipa_init_perf_level(ipa_ctx)))
-		ipa_err("Failed to init perf level");
+	status = wlan_ipa_connect_wdi(ipa_ctx, qdf_dev);
+	if (status)
+		return;
 
 	/*
 	 * Enable IPA/FW PIPEs if
@@ -3629,19 +3663,6 @@ static void wlan_ipa_uc_loaded_handler(struct wlan_ipa_priv *ipa_ctx)
 	     ipa_ctx->sta_connected)) {
 		ipa_debug("Client already connected, enable IPA/FW PIPEs");
 		wlan_ipa_uc_handle_first_con(ipa_ctx);
-	}
-
-	ipa_ctx->uc_loaded = true;
-
-	return;
-
-smmu_map_fail:
-	qdf_ipa_wdi_disconn_pipes();
-
-connect_pipe_fail:
-	if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
-		qdf_cancel_work(&ipa_ctx->mcc_work);
-		wlan_ipa_teardown_sys_pipe(ipa_ctx);
 	}
 }
 
@@ -3772,8 +3793,12 @@ static void __wlan_ipa_uc_fw_op_event_handler(void *data)
 				(struct uc_op_work_struct *)data;
 	struct wlan_ipa_priv *ipa_ctx = gp_ipa;
 
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
 	msg = uc_op_work->msg;
 	uc_op_work->msg = NULL;
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
+	if (!msg)
+		return;
 	ipa_debug("posted msg %d", msg->op_code);
 
 	wlan_ipa_uc_op_cb(msg, ipa_ctx);
@@ -3820,13 +3845,15 @@ static void wlan_ipa_uc_op_event_handler(uint8_t *op_msg, void *ctx)
 	}
 
 	uc_op_work = &ipa_ctx->uc_op_work[msg->op_code];
-	if (uc_op_work->msg) {
-		/* When the same uC OPCODE is already pended, just return */
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	if (!ipa_ctx->uc_work_ready || uc_op_work->msg ||
+	    qdf_atomic_read(&ipa_ctx->deinit_in_prog)) {
+		qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 		goto end;
 	}
-
 	uc_op_work->msg = msg;
 	qdf_sched_work(0, &uc_op_work->work);
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 	return;
 
 end:
@@ -3870,41 +3897,25 @@ QDF_STATUS wlan_ipa_uc_ol_init(struct wlan_ipa_priv *ipa_ctx,
 				&ipa_ctx->uc_op_work[i]);
 	}
 
-	if (true == ipa_ctx->uc_loaded) {
-		status = wlan_ipa_wdi_setup(ipa_ctx, osdev);
-		if (status) {
-			ipa_err("Failure to setup IPA pipes (status=%d)",
-				status);
-			status = QDF_STATUS_E_FAILURE;
+	status = cdp_ipa_register_op_cb(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id,
+					wlan_ipa_uc_op_event_handler, ipa_ctx);
+	if (status)
+		goto fail_return;
 
-			if (wlan_ipa_uc_sta_is_enabled(ipa_ctx->config)) {
-				qdf_cancel_work(&ipa_ctx->mcc_work);
-				wlan_ipa_teardown_sys_pipe(ipa_ctx);
-			}
-			ipa_ctx->uc_loaded = false;
-
-			goto fail_return;
-		}
-
-		/* Setup the Tx buffer SMMU mapings */
-		status = cdp_ipa_tx_buf_smmu_mapping(ipa_ctx->dp_soc,
-						     ipa_ctx->dp_pdev_id);
-		if (status) {
-			ipa_err("Failure to map Tx buffers for IPA(status=%d)",
-				status);
-			return status;
-		}
-		ipa_info("TX buffers mapped to IPA");
-		cdp_ipa_set_doorbell_paddr(ipa_ctx->dp_soc,
-					   ipa_ctx->dp_pdev_id);
-		wlan_ipa_init_metering(ipa_ctx);
-
-		if (wlan_ipa_init_perf_level(ipa_ctx) != QDF_STATUS_SUCCESS)
-			ipa_err("Failed to init perf level");
+	/* Serialize early readiness with the UC_READY worker. */
+	qdf_mutex_acquire(&ipa_ctx->ipa_lock);
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	ipa_ctx->uc_work_ready = true;
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
+	if (ipa_ctx->uc_ready_pending) {
+		ipa_ctx->uc_ready_pending = false;
+		status = wlan_ipa_connect_wdi(ipa_ctx, osdev);
+		if (status)
+			qdf_atomic_set(&ipa_ctx->deinit_in_prog, 1);
 	}
-
-	cdp_ipa_register_op_cb(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id,
-			       wlan_ipa_uc_op_event_handler, (void *)ipa_ctx);
+	qdf_mutex_release(&ipa_ctx->ipa_lock);
+	if (status)
+		wlan_ipa_uc_ol_deinit(ipa_ctx);
 fail_return:
 	ipa_debug("exit: status=%d", status);
 	return status;
@@ -3935,28 +3946,31 @@ QDF_STATUS wlan_ipa_uc_ol_deinit(struct wlan_ipa_priv *ipa_ctx)
 	if (!wlan_ipa_uc_is_enabled(ipa_ctx->config))
 		return status;
 
-	wlan_ipa_uc_disable_pipes(ipa_ctx, true);
+	qdf_spin_lock_bh(&ipa_ctx->q_lock);
+	qdf_atomic_set(&ipa_ctx->deinit_in_prog, 1);
+	if (!ipa_ctx->uc_work_ready) {
+		qdf_spin_unlock_bh(&ipa_ctx->q_lock);
+		return ipa_ctx->wdi_cleanup_status;
+	}
+	ipa_ctx->uc_work_ready = false;
+	qdf_spin_unlock_bh(&ipa_ctx->q_lock);
 
 	cdp_ipa_deregister_op_cb(ipa_ctx->dp_soc, ipa_ctx->dp_pdev_id);
-	qdf_atomic_set(&ipa_ctx->deinit_in_prog, 1);
-
 	for (i = 0; i < WLAN_IPA_UC_OPCODE_MAX; i++) {
 		qdf_cancel_work(&ipa_ctx->uc_op_work[i].work);
 		qdf_mem_free(ipa_ctx->uc_op_work[i].msg);
 		ipa_ctx->uc_op_work[i].msg = NULL;
 	}
-
-	if (true == ipa_ctx->uc_loaded) {
-		cdp_ipa_tx_buf_smmu_unmapping(ipa_ctx->dp_soc,
-					      ipa_ctx->dp_pdev_id);
-		status = cdp_ipa_cleanup(ipa_ctx->dp_soc,
-					 ipa_ctx->dp_pdev_id,
-					 ipa_ctx->tx_pipe_handle,
-					 ipa_ctx->rx_pipe_handle);
-		if (status)
-			ipa_err("Failure to cleanup IPA pipes (status=%d)",
-				status);
+	if (ipa_ctx->uc_sys_pipes)
+		qdf_cancel_work(&ipa_ctx->mcc_work);
+	if (ipa_ctx->uc_loaded) {
+		status = wlan_ipa_uc_disable_pipes(ipa_ctx, true);
+		if (status == QDF_STATUS_E_ALREADY)
+			status = QDF_STATUS_SUCCESS;
 	}
+	wlan_ipa_release_wdi(ipa_ctx);
+	if (!status)
+		status = ipa_ctx->wdi_cleanup_status;
 
 	qdf_mutex_acquire(&ipa_ctx->ipa_lock);
 	wlan_ipa_cleanup_pending_event(ipa_ctx);

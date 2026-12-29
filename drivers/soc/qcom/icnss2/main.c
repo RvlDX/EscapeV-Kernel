@@ -3117,6 +3117,8 @@ int icnss_smmu_map(struct device *dev,
 	nr_pages = len >> PAGE_SHIFT;
 
 	if (priv->smmu_iova_ipa_bitmap && priv->smmu_iova_ipa_nr_pages) {
+		if (nr_pages > priv->smmu_iova_ipa_nr_pages)
+			return -ENOMEM;
 		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
 		page_idx = bitmap_find_next_zero_area(
 				priv->smmu_iova_ipa_bitmap,
@@ -3174,8 +3176,14 @@ int icnss_smmu_map(struct device *dev,
 		return ret;
 	}
 
-	if (!use_bitmap)
+	if (use_bitmap) {
+		/* Publish only after iommu_map; reservations alone cannot unmap. */
+		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
+		bitmap_set(priv->smmu_iova_ipa_mapped, page_idx, nr_pages);
+		spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
+	} else {
 		priv->smmu_iova_ipa_current = iova + len;
+	}
 	*iova_addr = (uint32_t)(iova + offset);
 
 	icnss_pr_dbg("IOVA addr mapped to physical addr %x\n", *iova_addr);
@@ -3228,7 +3236,7 @@ int icnss_smmu_unmap(struct device *dev,
 		page_idx = (iova - priv->smmu_iova_ipa_start) >> PAGE_SHIFT;
 		spin_lock_irqsave(&priv->smmu_iova_ipa_lock, flags);
 		for (bit = page_idx; bit < page_idx + nr_pages; bit++) {
-			if (!test_bit(bit, priv->smmu_iova_ipa_bitmap)) {
+			if (!test_bit(bit, priv->smmu_iova_ipa_mapped)) {
 				spin_unlock_irqrestore(
 					&priv->smmu_iova_ipa_lock, flags);
 				icnss_pr_err("IOVA %lx (page %lu) is not mapped\n",
@@ -3236,6 +3244,10 @@ int icnss_smmu_unmap(struct device *dev,
 				return -EINVAL;
 			}
 		}
+		/* Claim the range before dropping the lock. A short unmap
+		 * leaves it reserved and ineligible for another unmap.
+		 */
+		bitmap_clear(priv->smmu_iova_ipa_mapped, page_idx, nr_pages);
 		spin_unlock_irqrestore(&priv->smmu_iova_ipa_lock, flags);
 	}
 
@@ -3244,7 +3256,8 @@ int icnss_smmu_unmap(struct device *dev,
 
 	unmapped_len = iommu_unmap(priv->iommu_domain, iova, len);
 	if (unmapped_len != len) {
-		icnss_pr_err("Failed to unmap, %zu\n", unmapped_len);
+		icnss_pr_err("IOVA %lx: unmapped %zu of %zu bytes\n",
+			     iova, unmapped_len, len);
 		return -EINVAL;
 	}
 
@@ -3963,6 +3976,14 @@ static int icnss_smmu_dt_parse(struct icnss_priv *priv)
 					sizeof(unsigned long),
 					GFP_KERNEL);
 				if (!priv->smmu_iova_ipa_bitmap)
+					return -ENOMEM;
+				priv->smmu_iova_ipa_mapped = devm_kcalloc(
+					dev,
+					BITS_TO_LONGS(
+						priv->smmu_iova_ipa_nr_pages),
+					sizeof(unsigned long),
+					GFP_KERNEL);
+				if (!priv->smmu_iova_ipa_mapped)
 					return -ENOMEM;
 			}
 			icnss_pr_dbg("SMMU IOVA IPA start: %pa, len: %zx\n",
