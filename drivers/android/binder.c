@@ -46,6 +46,7 @@
 #include <linux/file.h>
 #include <linux/freezer.h>
 #include <linux/fs.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -54,6 +55,7 @@
 #include <linux/poll.h>
 #include <linux/debugfs.h>
 #include <linux/rbtree.h>
+#include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/mm.h>
 #include <linux/seq_file.h>
@@ -5200,23 +5202,29 @@ static struct binder_thread *binder_get_thread_ilocked(
 	return thread;
 }
 
+/* Keep the waitqueue's RCU storage private to the allocating driver. */
+struct binder_thread_alloc {
+	struct binder_thread thread;
+	struct rcu_head rcu;
+};
+
 static struct binder_thread *binder_get_thread(struct binder_proc *proc)
 {
 	struct binder_thread *thread;
-	struct binder_thread *new_thread;
+	struct binder_thread_alloc *alloc;
 
 	binder_inner_proc_lock(proc);
 	thread = binder_get_thread_ilocked(proc, NULL);
 	binder_inner_proc_unlock(proc);
 	if (!thread) {
-		new_thread = kzalloc(sizeof(*thread), GFP_KERNEL);
-		if (new_thread == NULL)
+		alloc = kzalloc(sizeof(*alloc), GFP_KERNEL);
+		if (!alloc)
 			return NULL;
 		binder_inner_proc_lock(proc);
-		thread = binder_get_thread_ilocked(proc, new_thread);
+		thread = binder_get_thread_ilocked(proc, &alloc->thread);
 		binder_inner_proc_unlock(proc);
-		if (thread != new_thread)
-			kfree(new_thread);
+		if (thread != &alloc->thread)
+			kfree(alloc);
 	}
 	return thread;
 }
@@ -5246,11 +5254,17 @@ static void binder_free_proc(struct binder_proc *proc)
 
 static void binder_free_thread(struct binder_thread *thread)
 {
+	struct binder_thread_alloc *alloc;
+
+	alloc = container_of(thread, struct binder_thread_alloc, thread);
 	BUG_ON(!list_empty(&thread->todo));
 	binder_stats_deleted(BINDER_STAT_THREAD);
 	binder_proc_dec_tmpref(thread->proc);
 	put_task_struct(thread->task);
-	kfree(thread);
+	if (thread->looper & BINDER_LOOPER_STATE_POLL)
+		kfree_rcu(alloc, rcu);
+	else
+		kfree(alloc);
 }
 
 static int binder_thread_release(struct binder_proc *proc,
@@ -5318,23 +5332,13 @@ static int binder_thread_release(struct binder_proc *proc,
 	__release(&t->lock);
 
 	/*
-	 * If this thread used poll, make sure we remove the waitqueue from any
-	 * poll data structures holding it.
+	 * ep_remove_wait_queue() can still hold &thread->wait under RCU.
+	 * Delay the final free, not the delivery of node death notifications.
 	 */
 	if (thread->looper & BINDER_LOOPER_STATE_POLL)
 		wake_up_pollfree(&thread->wait);
 
 	binder_inner_proc_unlock(thread->proc);
-
-	/*
-	 * This is needed to avoid races between wake_up_pollfree() above and
-	 * someone else removing the last entry from the queue for other reasons
-	 * (e.g. ep_remove_wait_queue() being called due to an epoll file
-	 * descriptor being closed).  Such other users hold an RCU read lock, so
-	 * we can be sure they're done after we call synchronize_rcu().
-	 */
-	if (thread->looper & BINDER_LOOPER_STATE_POLL)
-		synchronize_rcu();
 
 	if (send_reply)
 		binder_send_failed_reply(send_reply, BR_DEAD_REPLY);
@@ -6131,6 +6135,7 @@ static int binder_release(struct inode *nodp, struct file *filp)
 {
 	struct binder_proc *proc = filp->private_data;
 
+	proc_wrapper(proc)->release_start = ktime_get();
 	debugfs_remove(proc->debugfs_entry);
 
 	if (proc->binderfs_entry) {
@@ -6138,6 +6143,7 @@ static int binder_release(struct inode *nodp, struct file *filp)
 		proc->binderfs_entry = NULL;
 	}
 
+	proc_wrapper(proc)->release_queue = ktime_get();
 	binder_defer_work(proc, BINDER_DEFERRED_RELEASE);
 
 	return 0;
@@ -6210,7 +6216,10 @@ static int binder_node_release(struct binder_node *node, int refs)
 
 static void binder_deferred_release(struct binder_proc *proc)
 {
+	struct binder_proc_ext *eproc = proc_wrapper(proc);
 	struct binder_context *context = proc->context;
+	ktime_t worker_start = ktime_get();
+	bool polled = false;
 	struct rb_node *n;
 	int threads, nodes, incoming_refs, outgoing_refs, active_transactions;
 
@@ -6244,6 +6253,7 @@ static void binder_deferred_release(struct binder_proc *proc)
 		struct binder_thread *thread;
 
 		thread = rb_entry(n, struct binder_thread, rb_node);
+		polled |= !!(thread->looper & BINDER_LOOPER_STATE_POLL);
 		binder_inner_proc_unlock(proc);
 		threads++;
 		active_transactions += binder_thread_release(proc, thread);
@@ -6269,6 +6279,18 @@ static void binder_deferred_release(struct binder_proc *proc)
 		binder_inner_proc_lock(proc);
 	}
 	binder_inner_proc_unlock(proc);
+
+	if (polled && incoming_refs) {
+		ktime_t done = ktime_get();
+
+		if (ktime_ms_delta(done, eproc->release_start) >= 50)
+			pr_info_ratelimited("slow poll release pid=%d cleanup_us=%lld queue_us=%lld worker_us=%lld\n",
+				proc->pid,
+				ktime_us_delta(eproc->release_queue,
+					       eproc->release_start),
+				ktime_us_delta(worker_start, eproc->release_queue),
+				ktime_us_delta(done, worker_start));
+	}
 
 	outgoing_refs = 0;
 	binder_proc_lock(proc);

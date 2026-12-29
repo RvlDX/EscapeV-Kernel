@@ -5,6 +5,7 @@
 
 #include <linux/export.h>
 #include <linux/fs.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
@@ -508,6 +509,8 @@ struct binder_proc {
  *                        (invariant after initialized)
  * @delivered_freeze:     list of delivered freeze notification
  *                        (protected by @inner_lock)
+ * @release_start:     final file release start, before binderfs cleanup
+ * @release_queue:     start of deferred release submission
  *
  * Extended binder_proc -- needed to add the "cred" field without
  * changing the KMI for binder_proc.
@@ -516,6 +519,8 @@ struct binder_proc_ext {
 	struct binder_proc proc;
 	const struct cred *cred;
 	struct list_head delivered_freeze;
+	ktime_t release_start;
+	ktime_t release_queue;
 };
 
 static inline const struct cred *binder_get_cred(struct binder_proc *proc)
