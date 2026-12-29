@@ -6,6 +6,7 @@
 #ifndef _ZRAM_COMPAT_H_
 #define _ZRAM_COMPAT_H_
 
+#include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/highmem.h>
 #include <linux/mm.h>
@@ -170,8 +171,12 @@ static inline unsigned long zram_zs_malloc_nid(struct zs_pool *pool,
 					       size_t size, gfp_t flags,
 					       int nid)
 {
+	unsigned long handle;
+
 	(void)nid;
-	return zs_malloc(pool, size, flags);
+	handle = zs_malloc(pool, size, flags);
+	/* Linux 5.4 zsmalloc uses zero, not an encoded errno, on failure. */
+	return handle ? handle : (unsigned long)-ENOMEM;
 }
 
 static inline void zram_zs_obj_write(struct zs_pool *pool, unsigned long handle,

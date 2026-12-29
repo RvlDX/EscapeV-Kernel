@@ -111,16 +111,34 @@ static unsigned int
 qcom_cpufreq_hw_fast_switch(struct cpufreq_policy *policy,
 			    unsigned int target_freq)
 {
+	unsigned int freq;
 	int index;
 
 	index = policy->cached_resolved_idx;
-	if (index < 0)
+	if (index < 0 || index >= lut_max_entries ||
+	    policy->freq_table[index].frequency != target_freq)
+		index = cpufreq_frequency_table_target(policy, target_freq,
+						      CPUFREQ_RELATION_L);
+	if (index < 0 || index >= lut_max_entries)
+		return 0;
+
+	freq = policy->freq_table[index].frequency;
+	if (freq > policy->max) {
+		index = cpufreq_frequency_table_target(policy, policy->max,
+						      CPUFREQ_RELATION_H);
+		if (index < 0 || index >= lut_max_entries)
+			return 0;
+		freq = policy->freq_table[index].frequency;
+	}
+	if (!freq || freq == CPUFREQ_ENTRY_INVALID ||
+	    freq == CPUFREQ_TABLE_END || freq < policy->min ||
+	    freq > policy->max)
 		return 0;
 
 	if (qcom_cpufreq_hw_target_index(policy, index))
 		return 0;
 
-	return policy->freq_table[index].frequency;
+	return freq;
 }
 
 static int qcom_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)

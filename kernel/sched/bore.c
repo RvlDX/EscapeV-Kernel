@@ -6,6 +6,7 @@
  */
 #include <linux/cpuset.h>
 #include <linux/math64.h>
+#include <linux/mutex.h>
 #include <linux/rculist.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
@@ -495,6 +496,8 @@ static void readjust_all_task_weights(void)
 }
 
 #ifdef CONFIG_SYSCTL
+static DEFINE_MUTEX(sched_bore_mutex);
+
 static int bore_proc_dou8vec_minmax(struct ctl_table *table, int write,
 				    void __user *buffer, size_t *lenp,
 				    loff_t *ppos)
@@ -525,17 +528,26 @@ static int bore_proc_dou8vec_minmax(struct ctl_table *table, int write,
 int sched_bore_update_handler(struct ctl_table *table,
 		int write, void __user *buffer, size_t *lenp, loff_t *ppos)
 {
-	int ret = bore_proc_dou8vec_minmax(table, write, buffer, lenp, ppos);
+	u8 value = READ_ONCE(sched_bore);
+	struct ctl_table tmp = *table;
+	bool has_data = *lenp != 0;
+	int ret;
 
-	if (ret || !write)
+	tmp.data = &value;
+	ret = bore_proc_dou8vec_minmax(&tmp, write, buffer, lenp, ppos);
+	if (ret || !write || !has_data)
 		return ret;
 
-	if (sched_bore)
-		static_branch_enable(&sched_bore_key);
-	else
-		static_branch_disable(&sched_bore_key);
-
-	readjust_all_task_weights();
+	mutex_lock(&sched_bore_mutex);
+	if (value != sched_bore) {
+		WRITE_ONCE(sched_bore, value);
+		if (value)
+			static_branch_enable(&sched_bore_key);
+		else
+			static_branch_disable(&sched_bore_key);
+		readjust_all_task_weights();
+	}
+	mutex_unlock(&sched_bore_mutex);
 
 	return 0;
 }
