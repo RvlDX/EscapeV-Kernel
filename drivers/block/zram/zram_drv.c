@@ -2290,8 +2290,8 @@ static int zram_write_page(struct zram *zram, struct page *page,
 			   unsigned long index)
 {
 	int ret = 0;
-	unsigned long handle;
-	unsigned int comp_len;
+	unsigned long handle = 0;
+	unsigned int comp_len, alloc_len = 0;
 	void *mem;
 	struct zcomp_strm *zstrm;
 	unsigned long element;
@@ -2303,6 +2303,7 @@ static int zram_write_page(struct zram *zram, struct page *page,
 	if (same_filled)
 		return write_same_filled_page(zram, element, index);
 
+compress_again:
 	zstrm = zcomp_stream_get(zram->comps[ZRAM_PRIMARY_COMP]);
 	mem = kmap_local_page(page);
 	ret = zcomp_compress(zram->comps[ZRAM_PRIMARY_COMP], zstrm,
@@ -2311,8 +2312,16 @@ static int zram_write_page(struct zram *zram, struct page *page,
 
 	if (unlikely(ret)) {
 		zcomp_stream_put(zstrm);
+		if (handle)
+			zs_free(zram->mem_pool, handle);
 		pr_err("Compression failed! err=%d\n", ret);
 		return ret;
+	}
+
+	if (handle && comp_len != alloc_len) {
+		zcomp_stream_put(zstrm);
+		zs_free(zram->mem_pool, handle);
+		return -EIO;
 	}
 
 	if (comp_len >= huge_class_size) {
@@ -2320,12 +2329,24 @@ static int zram_write_page(struct zram *zram, struct page *page,
 		return write_incompressible_page(zram, page, index);
 	}
 
-	handle = zram_zs_malloc_nid(zram->mem_pool, comp_len,
-			   GFP_NOIO | __GFP_NOWARN |
-			   __GFP_HIGHMEM | __GFP_MOVABLE, page_to_nid(page));
+	if (!handle)
+		handle = zram_zs_malloc_nid(zram->mem_pool, comp_len,
+				   GFP_NOWAIT | __GFP_NOWARN |
+				   __GFP_HIGHMEM | __GFP_MOVABLE,
+				   page_to_nid(page));
 	if (IS_ERR_VALUE(handle)) {
 		zcomp_stream_put(zstrm);
-		return PTR_ERR((void *)handle);
+		if (PTR_ERR((void *)handle) != -ENOMEM)
+			return PTR_ERR((void *)handle);
+		/* Reclaim without the stream mutex, then rebuild its buffer. */
+		alloc_len = comp_len;
+		handle = zram_zs_malloc_nid(zram->mem_pool, alloc_len,
+				   GFP_NOIO | __GFP_NOWARN |
+				   __GFP_HIGHMEM | __GFP_MOVABLE,
+				   page_to_nid(page));
+		if (IS_ERR_VALUE(handle))
+			return PTR_ERR((void *)handle);
+		goto compress_again;
 	}
 
 	if (!zram_can_store_page(zram)) {
@@ -2525,7 +2546,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
 	 * make do with the node of the page allocated for recompression.
 	 */
 	handle_new = zram_zs_malloc_nid(zram->mem_pool, comp_len_new,
-			       GFP_NOIO | __GFP_NOWARN |
+			       GFP_NOWAIT | __GFP_NOWARN |
 			       __GFP_HIGHMEM | __GFP_MOVABLE,
 			       page_to_nid(page));
 	if (IS_ERR_VALUE(handle_new)) {

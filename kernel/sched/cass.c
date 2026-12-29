@@ -134,8 +134,7 @@ done:
 
 static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt)
 {
-	/* Initialize @best such that @best always has a valid CPU at the end */
-	struct cass_cpu_cand cands[2], *best = cands;
+	struct cass_cpu_cand cands[2], *best = NULL;
 	int this_cpu = raw_smp_processor_id();
 	unsigned long p_util, uc_min;
 	bool has_idle = false;
@@ -153,11 +152,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	 * an RCU read lock, an RCU read lock isn't needed because we're not
 	 * preemptible and RCU-sched is unified with normal RCU. Therefore,
 	 * non-preemptible contexts are implicitly RCU-safe.
-	 *
-	 * Note: @curr->cpu must be initialized before this loop ends. This is
-	 * necessary to ensure @best->cpu contains a valid CPU upon returning;
-	 * otherwise, if only one CPU is allowed and it is skipped before
-	 * @curr->cpu is set, then @best->cpu will be garbage.
 	 */
 	for_each_cpu_and(cpu, p->cpus_ptr, cpu_active_mask) {
 		/* Use the free candidate slot for @curr */
@@ -172,7 +166,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		curr->cap_max = arch_scale_cpu_capacity(cpu);
 
 		/* Prefer the CPU that more closely meets the uclamp minimum */
-		if (curr->cap_max < uc_min && curr->cap_max < best->cap_max)
+		if (best && curr->cap_max < uc_min &&
+		    curr->cap_max < best->cap_max)
 			continue;
 
 		/*
@@ -256,7 +251,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		 * If @best == @curr then there's no need to compare them, but
 		 * cidx still needs to be changed to the other candidate slot.
 		 */
-		if (best == curr ||
+		if (!best || best == curr ||
 		    cass_cpu_better(curr, best, p_util, this_cpu, prev_cpu,
 				    sync)) {
 			best = curr;
@@ -264,7 +259,16 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		}
 	}
 
-	return best->cpu;
+	if (best)
+		return best->cpu;
+
+	/* Rotation reservations must not leave the task without an allowed CPU. */
+	if (prev_cpu >= 0 && prev_cpu < nr_cpu_ids &&
+	    cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
+	    cpumask_test_cpu(prev_cpu, cpu_active_mask))
+		return prev_cpu;
+	cpu = cpumask_first_and(p->cpus_ptr, cpu_active_mask);
+	return cpu < nr_cpu_ids ? cpu : cpumask_first(p->cpus_ptr);
 }
 
 static int cass_select_task_rq(struct task_struct *p, int prev_cpu, int sd_flag,
