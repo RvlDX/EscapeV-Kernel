@@ -1,8 +1,8 @@
 ### AnyKernel custom methods
 ## dereference23@github.com
 
-# Pertahankan seluruh cmdline vendor_boot bawaan ROM (append-only).
-# Hanya menambahkan parameter dari $AKHOME/cmdline yang key-nya belum ada di ROM.
+# Pertahankan cmdline vendor_boot bawaan ROM sambil membersihkan sisa flag kernel custom
+# lama dan duplikasi key, lalu tambahkan key wajib dari $AKHOME/cmdline jika belum ada.
 check_cmdline() {
   [ -f "$AKHOME/cmdline" ] || return 0;
   [ -f "$SPLITIMG/header" ] || return 0;
@@ -12,7 +12,19 @@ check_cmdline() {
   merged="";
 
   for tok in $orig; do
-    merged="${merged:+$merged }$tok";
+    key=${tok%%=*};
+    case "$key" in
+      rcupdate.rcu_expedited|rcu_nocbs|kpti|noirqdebug|log_buf_len|printk.devkmsg|loglevel|ignore_loglevel|initcall_debug|panic|cgroup_disable)
+        continue ;;
+    esac;
+    exists=0;
+    for arg in $merged; do
+      if [ "${arg%%=*}" = "$key" ]; then
+        exists=1;
+        break;
+      fi;
+    done;
+    [ "$exists" -eq 0 ] && merged="${merged:+$merged }$tok";
   done;
 
   while IFS= read -r arg || [ -n "$arg" ]; do
@@ -32,7 +44,7 @@ check_cmdline() {
 
   sed -i '/^cmdline=/d' "$SPLITIMG/header";
   printf 'cmdline=%s\n' "$merged" >> "$SPLITIMG/header";
-  ui_print " " "Cmdline preserved.";
+  ui_print " " "Cmdline cleaned and preserved.";
 }
 
 check_vendor_hals() {

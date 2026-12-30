@@ -438,8 +438,10 @@ static const struct dentry_operations ksu_file_wrapper_d_ops = {
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 #define ksu_anon_inode_create_getfile_compat anon_inode_create_getfile
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+#define KSU_HAS_PRIVATE_ANON_INODE 1
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0) || defined(HAS_ANON_INODE_GETFILE_SECURE)
 #define ksu_anon_inode_create_getfile_compat anon_inode_getfile_secure
+#define KSU_HAS_PRIVATE_ANON_INODE 1
 #else
 #define ksu_anon_inode_create_getfile_compat(a, b, c, d, e) anon_inode_getfile(a, b, c, d)
 #endif
@@ -526,6 +528,7 @@ int ksu_install_file_wrapper(int fd)
     // Now do magic on inode and dentry.
     // It should be safe to modify them since the file hasn't been published.
 
+#ifdef KSU_HAS_PRIVATE_ANON_INODE
     struct inode *wrapper_inode = file_inode(wrapper_file);
     // libc's stdio relies on the fstat() result of the fd to determine its buffer type.
     wrapper_inode->i_mode = file_inode(orig_file)->i_mode;
@@ -540,8 +543,9 @@ int ksu_install_file_wrapper(int fd)
     }
     if (wrapper_sec)
         wrapper_sec->sid = ksu_file_sid;
-        // Install open file operation for inode.
+    // Install open file operation for inode.
     wrapper_inode->i_fop = &ksu_file_wrapper_inode_fops;
+#endif
 
     struct path *orig_path = kmalloc(sizeof(struct path), GFP_KERNEL);
     if (!orig_path) {

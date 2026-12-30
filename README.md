@@ -25,7 +25,7 @@
                           Device    : POCO X4 Pro / Redmi Note 11 Pro 5G
  [ sm6375 // blair ]      Codename  : veux / peux (Snapdragon 695)
                           Branch    : 17-experimental
- ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova (Manual Hook) + Multi-Manager
+ ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova (Manual Hook) + KPM + Multi-Manager
                           VFS       : NoMount v2.4.1 | FUSE ABI 7.46
                           Toolchain : Clang 22.1.7 (LLVM=1 ThinLTO LSE)
 ```
@@ -60,18 +60,18 @@
 
 <h3 align="center">Branches &amp; Variants</h3>
 
-| Spec | `17` (V) | `17-susfs` (VS) | `17-experimental` (E) *(current)* | `17-experimental-susfs` (ES) |
+| Spec | `17` (V) | `17-susfs` (VS) | `17-experimental` (ES) *(current)* | `17-experimental-susfs` (ESS) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Localversion** | `-EscapeV` | `-EscapeV-SUSFS` | `-EscapeV-Experimental` | `-EscapeV-Experimental-SUSFS` |
 | **CPU Scheduler** | CFS + BORE `5.1.0` + Cambyses + CASS | CFS + BORE `5.1.0` + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.6`** + Cambyses + CASS | **EEVDF `6.6.y`** + **BORE `7.0.6`** + Cambyses + CASS |
-| **Memory &amp; Reclaim** | MM 5.4 + `kshrinkd` + **Lazy RCU** | MM 5.4 + `kshrinkd` + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` |
-| **Root Stack** | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`, private anon inode) |
+| **Memory &amp; Reclaim** | MM 5.4 + `kshrinkd` + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` | MM 5.4 + `kshrinkd` + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` | **MGLRU** + **Maple Tree** + **SPF** + **Lazy RCU** + `MEMCG` / `TMPFS_XATTR` |
+| **Root Stack** | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=n`, private anon inode) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS inline hook, `ADBROOT=y`, `KPM=y`, private anon inode) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (Manual Hook, `ADBROOT=y`, `KPM=y`, private anon inode) | **[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** (SUSFS inline hook, `ADBROOT=y`, `KPM=y`, private anon inode) |
 | **Multi-Manager** | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU | SukiSU-Nova, MidoriSU, Official KSU, BakaSU, KowSU |
 | **SUSFS** | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=n`) | — | **SUSFS `v2.4.0`** (`OPEN_REDIRECT=y`) |
 | **VFS Redirect** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** | **[NoMount](https://github.com/maxsteeel/nomount) `v2.4.1`** |
 | **K6S display modes** | 120 / 60 Hz | 120 / 60 Hz | 120 / 90 / 60 Hz (90 Hz unverified) | 120 / 90 / 60 Hz (90 Hz unverified) |
 | **I/O, FUSE &amp; GPU** | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` | `sda=adios` (`sdb+=mq-deadline`), FUSE `7.46`, GPU `844.8 MHz` |
-| **Modules / Panic** | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=-1` | `CONFIG_MODULES=n`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer |
+| **Modules / Panic** | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer | `CONFIG_MODULES=y`, `PANIC_TIMEOUT=5`, AK3 cmdline sanitizer |
 
 <p align="center">
   <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="divider" />
@@ -112,7 +112,7 @@
       <ul>
         <li><strong>MM &amp; RCU Backports</strong> — <strong>MGLRU</strong>, <strong>Maple Tree</strong>, <strong>Speculative Page Faults</strong>, and <strong>Lazy RCU</strong> (<code>CONFIG_RCU_LAZY=y</code>, <code>rcu_nocbs=0-7</code>, shrinker fix), plus <code>futex_waitv()</code> and <code>process_mrelease()</code>.</li>
         <li><strong><a href="https://github.com/google/bbr">TCP BBRv3</a> + CAKE &amp; Crypto</strong> — <code>bbr3</code>, <code>bbr</code>, <code>CAKE</code>, <code>FQ</code>/<code>CoDel</code>/<code>FQ_CoDel</code>, <code>TTL</code>/<code>HL</code> (safe default: <code>CUBIC</code> + <code>pfifo_fast</code>), plus ARM64 Crypto NEON/CE (<code>AES-CE-CCM</code>, <code>AES-NEON</code>, <code>NHPoly1305-NEON</code>).</li>
-        <li><strong>Baseline</strong> — <code>HZ_300</code>, <code>ThinLTO</code>, <code>WQ_POWER_EFFICIENT_DEFAULT=y</code>, <code>IO_URING</code>, <code>USERFAULTFD</code>, <code>-march=armv8.2-a+lse -mtune=cortex-a55</code>; <code>UBSAN</code>, <code>DEBUG_INFO</code>, <code>MEMCG</code>, <code>VMAP_STACK</code> disabled.</li>
+        <li><strong>Baseline</strong> — <code>HZ_300</code>, <code>ThinLTO</code>, <code>WQ_POWER_EFFICIENT_DEFAULT=y</code>, <code>IO_URING</code>, <code>USERFAULTFD</code>, <code>-march=armv8.2-a+lse -mtune=cortex-a55</code>; <code>UBSAN</code>, <code>DEBUG_INFO</code>, <code>VMAP_STACK</code> disabled. <code>MEMCG</code> and <code>TMPFS_XATTR</code> enabled.</li>
         <li><strong>Root Reliability</strong> — SukiSU-Nova multi-manager support with intermittent root-loss fixes (seccomp/<code>no_su</code> flags, workqueue allowlist persistence, safe <code>throne_tracker</code> pruning, and <code>statx</code> hook).</li>
       </ul>
     </td>
@@ -171,9 +171,14 @@ make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
 make -j$(nproc) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
   CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
   KCFLAGS="-Wno-error" Image dtbs
+
+# 4. Prepare ES for AnyKernel3 (KPM enabled, SUSFS disabled)
+bash scripts/patch-kpm.sh out
 ```
 
-Outputs: `out/arch/arm64/boot/Image` and `out/arch/arm64/boot/dts/vendor/xiaomi/veux.dtb` (rename `veux.dtb` -> `dtb` for AnyKernel3). GitHub Actions workflows build single flashable `.zip` artifacts with SHA-256 summaries and optional Telegram delivery.
+Use `out/arch/arm64/boot/Image.kpm` as `Image` in the ZIP. The original `Image` stays unmodified for incremental builds. The patch step verifies both pinned tool hashes and uses a temporary, randomly generated root key per build. Only the verifier is retained. For offline builds, point `KPM_TOOLS_DIR` at the directory containing `kptools-linux` and `kpimg`.
+
+Package the patched image and `out/arch/arm64/boot/dts/vendor/xiaomi/veux.dtb` (rename `veux.dtb` -> `dtb` for AnyKernel3). GitHub Actions workflows build single flashable `.zip` artifacts with SHA-256 summaries and optional Telegram delivery.
 
 </details>
 

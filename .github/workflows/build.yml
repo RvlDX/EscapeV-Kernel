@@ -102,6 +102,9 @@ jobs:
             KCFLAGS="-Wno-error" Image dtbs
           ls -l out/arch/arm64/boot/Image out/arch/arm64/boot/dts/vendor/xiaomi/veux.dtb
 
+      - name: Patch Image for KPM (KernelPatch ABI v2)
+        run: bash scripts/patch-kpm.sh out
+
       - name: Package AnyKernel3
         run: |
           set -e
@@ -109,7 +112,7 @@ jobs:
           WORK=ak3
           rm -rf "$WORK"
           cp -a .github/anykernel3 "$WORK"
-          cp out/arch/arm64/boot/Image "$WORK/Image"
+          cp out/arch/arm64/boot/Image.kpm "$WORK/Image"
           cp out/arch/arm64/boot/dts/vendor/xiaomi/veux.dtb "$WORK/dtb"
 
           case "$BRANCH" in
