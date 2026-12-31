@@ -238,20 +238,11 @@ L(loop_misaligned):
 	b.pl	L(loop_misaligned)
 
 L(done_loop):
-	/* We found a difference or a NULL before the limit was reached.  */
+	/* Compare any remaining bytes (1..7) safely one byte at a time so we
+	 * never over-read past a NUL terminator across a 4K page boundary.
+	 */
 	and	limit, limit, #7
-	cbz	limit, L(not_limit)
-	/* Read the last word.  */
-	sub	src1, src1, 8
-	sub	src2, src2, 8
-	ldr	data1, [src1, limit]
-	ldr	data2, [src2, limit]
-	sub	tmp1, data1, zeroones
-	orr	tmp2, data1, #REP8_7f
-	eor	diff, data1, data2	/* Non-zero if differences found.  */
-	bics	has_nul, tmp1, tmp2	/* Non-zero if NUL terminator.  */
-	ccmp	diff, #0, #0, eq
-	b.ne	L(not_limit)
+	cbnz	limit, L(byte_loop)
 
 L(ret0):
 	mov	result, #0
