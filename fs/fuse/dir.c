@@ -86,6 +86,14 @@ void fuse_init_dentry_root(struct dentry *root, struct file *backing_dir)
 #endif
 }
 
+void fuse_dentry_set_epoch(struct dentry *entry, unsigned int epoch)
+{
+#ifdef CONFIG_FUSE_BPF
+	if (entry->d_fsdata)
+		WRITE_ONCE(get_fuse_dentry(entry)->epoch, epoch);
+#endif
+}
+
 /*
  * Set dentry and possibly attribute timeouts from the lookup/mk*
  * replies
@@ -249,12 +257,18 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
 	}
 #endif
 	if (time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
+#ifdef CONFIG_FUSE_BPF
+	    (entry->d_fsdata &&
+	     READ_ONCE(get_fuse_dentry(entry)->epoch) !=
+	     atomic_read(&get_fuse_conn_super(entry->d_sb)->epoch)) ||
+#endif
 		 (flags & (LOOKUP_EXCL | LOOKUP_REVAL | LOOKUP_RENAME_TARGET))) {
 		struct fuse_entry_out outarg;
 		struct fuse_entry_bpf bpf_arg;
 		FUSE_ARGS(args);
 		struct fuse_forget_link *forget;
 		u64 attr_version;
+		unsigned int epoch;
 
 		/* For negative dentries, always do a fresh lookup */
 		if (!inode)
@@ -285,6 +299,7 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
 		}
 
 		attr_version = fuse_get_attr_version(fm->fc);
+		epoch = atomic_read(&fm->fc->epoch);
 
 		fuse_lookup_init(fm->fc, &args, get_node_id(d_inode(parent)),
 				 &entry->d_name, &outarg, &bpf_arg.out);
@@ -321,6 +336,7 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
 		fuse_change_attributes(inode, &outarg.attr,
 				       entry_attr_timeout(&outarg),
 				       attr_version);
+		fuse_dentry_set_epoch(entry, epoch);
 		fuse_change_entry_timeout(entry, &outarg);
 	} else if (inode) {
 		fi = get_fuse_inode(inode);
@@ -648,6 +664,7 @@ static struct dentry *fuse_lookup(struct inode *dir, struct dentry *entry,
 	struct dentry *newent;
 	bool outarg_valid = true;
 	bool locked;
+	unsigned int epoch;
 
 #ifdef CONFIG_FUSE_BPF
 	struct fuse_err_ret fer;
@@ -663,6 +680,7 @@ static struct dentry *fuse_lookup(struct inode *dir, struct dentry *entry,
 	if (fuse_is_bad(dir))
 		return ERR_PTR(-EIO);
 
+	epoch = atomic_read(&get_fuse_conn(dir)->epoch);
 	locked = fuse_lock_inode(dir);
 	err = fuse_lookup_name(dir->i_sb, get_node_id(dir), &entry->d_name,
 			       &outarg, entry, &inode);
@@ -678,12 +696,17 @@ static struct dentry *fuse_lookup(struct inode *dir, struct dentry *entry,
 	if (inode && get_node_id(inode) == FUSE_ROOT_ID)
 		goto out_iput;
 
+	/* Set before the dentry is visible, or a racing lookup invalidates it */
+	fuse_dentry_set_epoch(entry, epoch);
 	newent = d_splice_alias(inode, entry);
 	err = PTR_ERR(newent);
 	if (IS_ERR(newent))
 		goto out_err;
 
-	entry = newent ? newent : entry;
+	if (newent) {
+		entry = newent;
+		fuse_dentry_set_epoch(entry, epoch);
+	}
 	if (outarg_valid)
 		fuse_change_entry_timeout(entry, &outarg);
 	else
@@ -721,6 +744,7 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
 	struct fuse_inode *fi;
 	struct fuse_file *ff;
 	bool trunc = flags & O_TRUNC;
+	unsigned int epoch = atomic_read(&fc->epoch);
 
 	/* Userspace expects S_IFREG in create mode */
 	BUG_ON((mode & S_IFMT) != S_IFREG);
@@ -782,17 +806,17 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
 	ff->fh = outopen.fh;
 	ff->nodeid = outentry.nodeid;
 	ff->open_flags = outopen.open_flags;
-	fuse_passthrough_setup(fc, ff, &outopen);
+	err = fuse_passthrough_setup(fc, ff, &outopen);
+	if (err)
+		goto out_release;
 	inode = fuse_iget(dir->i_sb, outentry.nodeid, outentry.generation,
 			  &outentry.attr, entry_attr_timeout(&outentry), 0);
 	if (!inode) {
-		flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
-		fuse_sync_release(NULL, ff, flags);
-		fuse_queue_forget(fm->fc, forget, outentry.nodeid, 1);
 		err = -ENOMEM;
-		goto out_err;
+		goto out_release;
 	}
 	kfree(forget);
+	fuse_dentry_set_epoch(entry, epoch);
 	d_instantiate(entry, inode);
 	fuse_change_entry_timeout(entry, &outentry);
 	fuse_dir_changed(dir);
@@ -808,6 +832,12 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
 		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
 			invalidate_inode_pages2(inode->i_mapping);
 	}
+	return err;
+
+out_release:
+	flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
+	fuse_sync_release(NULL, ff, flags);
+	fuse_queue_forget(fc, forget, outentry.nodeid, 1);
 	return err;
 
 out_free_ff:
@@ -877,6 +907,7 @@ static int create_new_entry(struct fuse_mount *fm, struct fuse_args *args,
 	struct dentry *d;
 	int err;
 	struct fuse_forget_link *forget;
+	unsigned int epoch = atomic_read(&fm->fc->epoch);
 
 	if (fuse_is_bad(dir))
 		return -EIO;
@@ -907,6 +938,7 @@ static int create_new_entry(struct fuse_mount *fm, struct fuse_args *args,
 		fuse_queue_forget(fm->fc, forget, outarg.nodeid, 1);
 		return -ENOMEM;
 	}
+	fuse_dentry_set_epoch(entry, epoch);
 	kfree(forget);
 
 	d_drop(entry);
@@ -915,6 +947,7 @@ static int create_new_entry(struct fuse_mount *fm, struct fuse_args *args,
 		return PTR_ERR(d);
 
 	if (d) {
+		fuse_dentry_set_epoch(d, epoch);
 		fuse_change_entry_timeout(d, &outarg);
 		dput(d);
 	} else {

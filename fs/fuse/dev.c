@@ -49,6 +49,7 @@ static void fuse_request_init(struct fuse_mount *fm, struct fuse_req *req)
 	init_waitqueue_head(&req->waitq);
 	refcount_set(&req->count, 1);
 	__set_bit(FR_PENDING, &req->flags);
+	req->create_time = jiffies;
 	req->fm = fm;
 }
 
@@ -1803,6 +1804,8 @@ copy_finish:
 	return err;
 }
 
+static void end_requests(struct list_head *head);
+
 static int fuse_notify(struct fuse_conn *fc, enum fuse_notify_code code,
 		       unsigned int size, struct fuse_copy_state *cs)
 {
@@ -1827,6 +1830,109 @@ static int fuse_notify(struct fuse_conn *fc, enum fuse_notify_code code,
 
 	case FUSE_NOTIFY_DELETE:
 		return fuse_notify_delete(fc, size, cs);
+
+	case FUSE_NOTIFY_RESEND: {
+		struct fuse_dev *fud;
+		struct fuse_req *req;
+		struct fuse_iqueue *fiq = &fc->iq;
+		LIST_HEAD(to_queue);
+		unsigned int i;
+
+		fuse_copy_finish(cs);
+
+		spin_lock(&fc->lock);
+		if (!fc->connected) {
+			spin_unlock(&fc->lock);
+			return 0;
+		}
+		list_for_each_entry(fud, &fc->devices, entry) {
+			struct fuse_pqueue *fpq = &fud->pq;
+
+			spin_lock(&fpq->lock);
+			for (i = 0; i < FUSE_PQ_HASH_SIZE; i++) {
+				struct list_head *this_queue = &fpq->processing[i];
+
+				list_for_each_entry(req, this_queue, list)
+					clear_bit(FR_SENT, &req->flags);
+				list_splice_tail_init(this_queue, &to_queue);
+			}
+			spin_unlock(&fpq->lock);
+		}
+		spin_unlock(&fc->lock);
+
+		spin_lock(&fiq->lock);
+		if (!fiq->connected) {
+			spin_unlock(&fiq->lock);
+			end_requests(&to_queue);
+			return 0;
+		}
+		list_for_each_entry(req, &to_queue, list) {
+			set_bit(FR_PENDING, &req->flags);
+			req->in.h.unique |= FUSE_UNIQUE_RESEND;
+			if (test_bit(FR_INTERRUPTED, &req->flags))
+				list_del_init(&req->intr_entry);
+		}
+		list_splice_tail(&to_queue, &fiq->pending);
+		wake_up(&fiq->waitq);
+		spin_unlock(&fiq->lock);
+		return 0;
+	}
+
+	case FUSE_NOTIFY_INC_EPOCH:
+		fuse_copy_finish(cs);
+		atomic_inc(&fc->epoch);
+		atomic64_inc(&fc->attr_version);
+		return 0;
+
+	case FUSE_NOTIFY_PRUNE: {
+		struct fuse_notify_prune_out outarg;
+		const unsigned int batch = 512;
+		u64 *nodeids;
+		unsigned int num, i;
+		int err;
+
+		if (size < sizeof(outarg)) {
+			fuse_copy_finish(cs);
+			return -EINVAL;
+		}
+		err = fuse_copy_one(cs, &outarg, sizeof(outarg));
+		if (err) {
+			fuse_copy_finish(cs);
+			return err;
+		}
+		if (size - sizeof(outarg) != array_size(outarg.count, sizeof(u64))) {
+			fuse_copy_finish(cs);
+			return -EINVAL;
+		}
+		nodeids = kmalloc_array(min(batch, outarg.count), sizeof(u64),
+					GFP_KERNEL);
+		if (!nodeids && outarg.count) {
+			fuse_copy_finish(cs);
+			return -ENOMEM;
+		}
+		for (; outarg.count; outarg.count -= num) {
+			num = min(batch, outarg.count);
+			err = fuse_copy_one(cs, nodeids, num * sizeof(u64));
+			if (err) {
+				kfree(nodeids);
+				fuse_copy_finish(cs);
+				return err;
+			}
+			down_read(&fc->killsb);
+			for (i = 0; i < num; i++) {
+				struct inode *inode = fuse_ilookup(fc, nodeids[i], NULL);
+
+				if (inode) {
+					d_prune_aliases(inode);
+					iput(inode);
+				}
+			}
+			up_read(&fc->killsb);
+		}
+		kfree(nodeids);
+		fuse_copy_finish(cs);
+		return 0;
+	}
 
 	default:
 		fuse_copy_finish(cs);
@@ -2222,11 +2328,99 @@ void fuse_abort_conn(struct fuse_conn *fc)
 		spin_unlock(&fc->lock);
 
 		end_requests(&to_end);
+		if (smp_load_acquire(&fc->timeout.req_timeout))
+			cancel_delayed_work(&fc->timeout.work);
 	} else {
 		spin_unlock(&fc->lock);
 	}
 }
 EXPORT_SYMBOL_GPL(fuse_abort_conn);
+
+#define FUSE_TIMEOUT_TIMER_FREQ 15
+
+static bool fuse_req_list_expired(struct fuse_conn *fc, struct list_head *list)
+{
+	struct fuse_req *req;
+
+	req = list_first_entry_or_null(list, struct fuse_req, list);
+	if (!req)
+		return false;
+	return time_is_before_jiffies(req->create_time + fc->timeout.req_timeout);
+}
+
+static void fuse_check_timeout(struct work_struct *work)
+{
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct fuse_conn *fc = container_of(dwork, struct fuse_conn, timeout.work);
+	struct fuse_iqueue *fiq = &fc->iq;
+	struct fuse_dev *fud;
+	bool expired = false;
+	unsigned int i;
+
+	if (!atomic_read(&fc->num_waiting))
+		goto out;
+
+	spin_lock(&fiq->lock);
+	expired = fuse_req_list_expired(fc, &fiq->pending);
+	spin_unlock(&fiq->lock);
+	if (expired)
+		goto conn_abort;
+
+	spin_lock(&fc->bg_lock);
+	expired = fuse_req_list_expired(fc, &fc->bg_queue);
+	spin_unlock(&fc->bg_lock);
+	if (expired)
+		goto conn_abort;
+
+	spin_lock(&fc->lock);
+	if (!fc->connected) {
+		spin_unlock(&fc->lock);
+		return;
+	}
+	list_for_each_entry(fud, &fc->devices, entry) {
+		struct fuse_pqueue *fpq = &fud->pq;
+
+		spin_lock(&fpq->lock);
+		expired = fuse_req_list_expired(fc, &fpq->io);
+		for (i = 0; !expired && i < FUSE_PQ_HASH_SIZE; i++)
+			expired = fuse_req_list_expired(fc, &fpq->processing[i]);
+		spin_unlock(&fpq->lock);
+		if (expired) {
+			spin_unlock(&fc->lock);
+			goto conn_abort;
+		}
+	}
+	spin_unlock(&fc->lock);
+
+out:
+	if (READ_ONCE(fc->connected))
+		queue_delayed_work(system_wq, &fc->timeout.work,
+				   FUSE_TIMEOUT_TIMER_FREQ * HZ);
+	return;
+
+conn_abort:
+	fuse_abort_conn(fc);
+}
+
+void fuse_init_server_timeout(struct fuse_conn *fc, unsigned int timeout)
+{
+	if (!timeout)
+		return;
+
+	timeout = max_t(unsigned int, FUSE_TIMEOUT_TIMER_FREQ, timeout);
+	INIT_DELAYED_WORK(&fc->timeout.work, fuse_check_timeout);
+	smp_wmb();
+	WRITE_ONCE(fc->timeout.req_timeout, (unsigned long)timeout * HZ);
+	if (READ_ONCE(fc->connected))
+		queue_delayed_work(system_wq, &fc->timeout.work,
+				   FUSE_TIMEOUT_TIMER_FREQ * HZ);
+}
+
+void fuse_cancel_server_timeout(struct fuse_conn *fc)
+{
+	if (smp_load_acquire(&fc->timeout.req_timeout))
+		cancel_delayed_work_sync(&fc->timeout.work);
+}
 
 void fuse_wait_aborted(struct fuse_conn *fc)
 {
@@ -2323,6 +2517,35 @@ static long fuse_dev_ioctl(struct file *file, unsigned int cmd,
 				}
 				fput(old);
 			}
+		}
+		break;
+	case FUSE_DEV_IOC_BACKING_OPEN: {
+		struct fuse_backing_map map;
+
+		res = -EFAULT;
+		if (!copy_from_user(&map, (void __user *)arg, sizeof(map))) {
+			res = -EINVAL;
+			fud = fuse_get_dev(file);
+			if (fud)
+				res = fuse_backing_open(fud->fc, &map);
+		}
+		break;
+	}
+	case FUSE_DEV_IOC_BACKING_CLOSE:
+		res = -EFAULT;
+		if (!get_user(oldfd, (__u32 __user *)arg)) {
+			res = -EINVAL;
+			fud = fuse_get_dev(file);
+			if (fud)
+				res = fuse_backing_close(fud->fc, oldfd);
+		}
+		break;
+	case FUSE_DEV_IOC_SYNC_INIT:
+		res = -EINVAL;
+		fud = fuse_get_dev(file);
+		if (fud) {
+			res = wait_event_interruptible(fud->fc->blocked_waitq,
+						       fud->fc->initialized);
 		}
 		break;
 	case FUSE_DEV_IOC_PASSTHROUGH_OPEN:
