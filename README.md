@@ -1,3 +1,19 @@
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:4c1d95,100:8b5cf6&height=210&section=header&text=EscapeV%20Experimental%206.1&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=35&desc=Linux%206.1.182%20-%20veux%20%2F%20peux%20(sm6375)&descAlignY=56&descSize=15" alt="EscapeV Experimental 6.1" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Linux_6.1.182-0d1117?style=for-the-badge&amp;logo=linux&amp;logoColor=FCC624" alt="Linux 6.1.182" />
+  <img src="https://img.shields.io/badge/ARM64_GKI-0d1117?style=for-the-badge&amp;logo=android&amp;logoColor=a78bfa" alt="ARM64 GKI" />
+  <img src="https://img.shields.io/badge/SM6375_%2F_veux_%2F_peux-0d1117?style=for-the-badge&amp;logo=qualcomm&amp;logoColor=4F8BFF" alt="SM6375 / veux / peux" />
+  <img src="https://img.shields.io/badge/Clang_r487747c-0d1117?style=for-the-badge&amp;logo=llvm&amp;logoColor=FFFFFF" alt="Clang r487747c" />
+  <img src="https://img.shields.io/badge/Onefac_modules-0d1117?style=for-the-badge&amp;logo=linux&amp;logoColor=38BDF8" alt="Onefac modules" />
+</p>
+
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="" />
+</p>
+
 # EscapeV Experimental 6.1
 
 `17-experimental-6.1` is a standalone Linux **6.1.182** Android GKI port for SM6375 (`veux` / `peux`). It has a separate build and boot path. Use only a ROM whose kernel, modules, and device trees match this port.
@@ -15,6 +31,27 @@ CI checks module vermagic and generates dependency metadata for the module bundl
 
 > [!WARNING]
 > This branch's installer modifies `boot` and `vendor_boot` and **erases the selected slot's DTBO**. It is not a drop-in update for arbitrary ROMs. Keep matching ROM backups and verify a recovery path before testing. A successful CI build does not prove boot, display, recovery, or ROM compatibility.
+
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="" />
+</p>
+
+<h3 align="center">Build pipeline</h3>
+
+| Stage | What CI does |
+|---|---|
+| Configure | Start from ARM64 `gki_defconfig` and merge `arch/arm64/configs/vendor/veux_GKI.config` and the vendor configuration selected by the workflow. |
+| Toolchain | Use AOSP Clang `r487747c` on Ubuntu 22.04. |
+| Device trees | Fetch the Onefac device-tree source and merge the `veux` DTB before packaging. |
+| Modules | Build the selected in-tree and Onefac out-of-tree modules, check vermagic, and generate `depmod` metadata. |
+| Boot and recovery | Bundle the first-stage and recovery modules and their load lists for the vendor ramdisk. |
+| Artifacts | Upload the direct AnyKernel3 ZIP and a separate module archive, with checksums in the run summary. |
+
+Do not substitute the kernel Image or `.ko` files from a different build. Test display, recovery entry and module loading separately on a matching ROM. This branch does not inherit the 5.4 installer or configuration.
+
+<p align="center">
+  <img width="100%" src="https://capsule-render.vercel.app/api?type=rect&color=0:0d1117,50:8b5cf6,100:0d1117&height=2" alt="" />
+</p>
 
 ## Android Common Kernel contribution guide
 
