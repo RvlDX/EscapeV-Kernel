@@ -1,3 +1,26 @@
+# EscapeV Experimental 6.1
+
+`17-experimental-6.1` is a standalone Linux **6.1.182** Android GKI port for SM6375 (`veux` / `peux`). It has a separate build and boot path. Use only a ROM whose kernel, modules, and device trees match this port.
+
+| Component | This branch |
+|---|---|
+| Kernel suffix | `-EscapeV-Experimental-6.1` |
+| Workflow | [6.1 build workflow](.github/workflows/build-6.1.yml), Ubuntu 22.04, AOSP Clang `r487747c` |
+| Kernel configuration | ARM64 `gki_defconfig` with vendor configuration applied by CI |
+| External trees | Onefac SM6375 devicetrees and modules; default branch `lineage-24.0` for both |
+| Module controls | `build_oot_modules` defaults on; `merge_builtin` defaults off |
+| Packaging | AnyKernel3 ZIP with a raw `Image`, merged `veux` DTB, and the first-stage/recovery module bundle. CI also provides a separate module archive. |
+
+CI checks module vermagic and generates dependency metadata for the module bundle. Open [GitHub Actions](https://github.com/RvlDX/EscapeV-Kernel/actions?query=branch%3A17-experimental-6.1) and dispatch the 6.1 workflow on `17-experimental-6.1`; use its run summary to check artifact SHA-256 values. Do not mix packaged modules or device trees from unrelated kernel builds.
+
+> [!WARNING]
+> This branch's installer modifies `boot` and `vendor_boot` and **erases the selected slot's DTBO**. It is not a drop-in update for arbitrary ROMs. Keep matching ROM backups and verify a recovery path before testing. A successful CI build does not prove boot, display, recovery, or ROM compatibility.
+
+## Android Common Kernel contribution guide
+
+<details>
+<summary>Original submission guidelines</summary>
+
 # How do I submit patches to Android Common Kernels
 
 1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
@@ -148,4 +171,4 @@ a maintainer tree)
     - tag the patch subject with `ANDROID:`
     - add a `Bug:` tag with the Android bug (required for android-specific features)
 
-
+</details>
