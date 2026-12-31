@@ -115,17 +115,18 @@ static void fuse_file_put(struct inode *inode, struct fuse_file *ff,
 {
 	struct fuse_args *args = &ff->release_args->args;
 #ifdef CONFIG_FUSE_BPF
-	struct fuse_err_ret fer;
+	struct fuse_err_ret fer = {0};
 #endif
 
 	if (!refcount_dec_and_test(&ff->count))
 		return;
 
 #ifdef CONFIG_FUSE_BPF
-	fer = fuse_bpf_backing(inode, struct fuse_release_in,
-		       fuse_release_initialize, fuse_release_backing,
-		       fuse_release_finalize,
-		       inode, ff);
+	if (inode)
+		fer = fuse_bpf_backing(inode, struct fuse_release_in,
+			       fuse_release_initialize, fuse_release_backing,
+			       fuse_release_finalize,
+			       inode, ff);
 	if (fer.ret) {
 		fuse_release_end(ff->fm, args, 0);
 	} else
@@ -171,7 +172,15 @@ int fuse_do_open(struct fuse_mount *fm, u64 nodeid, struct file *file,
 		if (!err) {
 			ff->fh = outarg.fh;
 			ff->open_flags = outarg.open_flags;
-			fuse_passthrough_setup(fc, ff, &outarg);
+			if (!isdir) {
+				err = fuse_passthrough_setup(fc, ff, &outarg);
+				if (err) {
+					ff->nodeid = nodeid;
+					fuse_sync_release(NULL, ff, file->f_flags &
+							  ~(O_CREAT | O_EXCL | O_TRUNC));
+					return err;
+				}
+			}
 		} else if (err != -ENOSYS) {
 			fuse_file_free(ff);
 			return err;
@@ -308,7 +317,7 @@ static void fuse_prepare_release(struct fuse_inode *fi, struct fuse_file *ff,
 	struct fuse_conn *fc = ff->fm->fc;
 	struct fuse_release_args *ra = ff->release_args;
 
-	/* Inode is NULL on error path of fuse_create_open() */
+	/* No inode is attached when OPEN or CREATE setup fails. */
 	if (likely(fi)) {
 		spin_lock(&fi->lock);
 		list_del(&ff->write_entry);
@@ -366,7 +375,7 @@ void fuse_release_common(struct file *file, bool isdir)
 	 * own ref to the file, the IO completion has to drop the ref, which is
 	 * how the fuse server can end up closing its clients' files.
 	 */
-	fuse_file_put(ra->inode, ff, false, isdir);
+	fuse_file_put(ra ? ra->inode : NULL, ff, ff->fm->fc->destroy, isdir);
 }
 
 static int fuse_open(struct inode *inode, struct file *file)
@@ -391,12 +400,13 @@ static int fuse_release(struct inode *inode, struct file *file)
 void fuse_sync_release(struct fuse_inode *fi, struct fuse_file *ff, int flags)
 {
 	WARN_ON(refcount_read(&ff->count) > 1);
+	fuse_passthrough_release(&ff->passthrough);
 	fuse_prepare_release(fi, ff, flags, FUSE_RELEASE);
 	/*
 	 * iput(NULL) is a no-op and since the refcount is 1 and everything's
 	 * synchronous, we are fine with not doing igrab() here"
 	 */
-	fuse_file_put(&fi->inode, ff, true, false);
+	fuse_file_put(fi ? &fi->inode : NULL, ff, true, false);
 }
 EXPORT_SYMBOL_GPL(fuse_sync_release);
 
@@ -542,7 +552,7 @@ static int fuse_flush(struct file *file, fl_owner_t id)
 		return err;
 
 	err = 0;
-	if (fm->fc->no_flush)
+	if (fm->fc->no_flush || (ff->open_flags & FOPEN_NOFLUSH))
 		goto inval_attr_out;
 
 	memset(&inarg, 0, sizeof(inarg));
@@ -611,6 +621,14 @@ static int fuse_fsync(struct file *file, loff_t start, loff_t end,
 
 	if (fuse_is_bad(inode))
 		return -EIO;
+
+	{
+		struct fuse_file *ff = file->private_data;
+
+		if (ff && ff->passthrough.filp)
+			return fuse_passthrough_fsync(file, start, end,
+						      datasync);
+	}
 
 	inode_lock(inode);
 
@@ -2575,8 +2593,10 @@ static int fuse_file_mmap(struct file *file, struct vm_area_struct *vma)
 		return fuse_passthrough_mmap(file, vma);
 
 	if (ff->open_flags & FOPEN_DIRECT_IO) {
-		/* Can't provide the coherency needed for MAP_SHARED */
-		if (vma->vm_flags & VM_MAYSHARE)
+		struct fuse_conn *fc = get_fuse_conn(file_inode(file));
+
+		/* Can't provide the coherency needed for MAP_SHARED unless opted in */
+		if ((vma->vm_flags & VM_MAYSHARE) && !fc->direct_io_allow_mmap)
 			return -ENODEV;
 
 		invalidate_inode_pages2(file->f_mapping);
@@ -3663,37 +3683,59 @@ static ssize_t __fuse_copy_file_range(struct file *file_in, loff_t pos_in,
 	if (is_unstable)
 		set_bit(FUSE_I_SIZE_UNSTABLE, &fi_out->state);
 
-	args.opcode = FUSE_COPY_FILE_RANGE;
-	args.nodeid = ff_in->nodeid;
-	args.in_numargs = 1;
-	args.in_args[0].size = sizeof(inarg);
-	args.in_args[0].value = &inarg;
-	args.out_numargs = 1;
-	args.out_args[0].size = sizeof(outarg);
-	args.out_args[0].value = &outarg;
-	err = fuse_simple_request(fm, &args);
-	if (err == -ENOSYS) {
-		fc->no_copy_file_range = 1;
-		err = -EOPNOTSUPP;
+	{
+		struct fuse_copy_file_range_out outarg_64;
+		u64 bytes_copied;
+
+		args.nodeid = ff_in->nodeid;
+		args.in_numargs = 1;
+		args.in_args[0].size = sizeof(inarg);
+		args.in_args[0].value = &inarg;
+		args.out_numargs = 1;
+
+		if (!fc->no_copy_file_range_64 && fc->minor >= 45) {
+			args.opcode = FUSE_COPY_FILE_RANGE_64;
+			args.out_args[0].size = sizeof(outarg_64);
+			args.out_args[0].value = &outarg_64;
+			err = fuse_simple_request(fm, &args);
+			if (err == -ENOSYS) {
+				fc->no_copy_file_range_64 = 1;
+				goto fallback_cfr32;
+			}
+			bytes_copied = outarg_64.bytes_copied;
+		} else {
+fallback_cfr32:
+			inarg.len = len = min_t(size_t, len, UINT_MAX & PAGE_MASK);
+			args.opcode = FUSE_COPY_FILE_RANGE;
+			args.out_args[0].size = sizeof(outarg);
+			args.out_args[0].value = &outarg;
+			err = fuse_simple_request(fm, &args);
+			if (err == -ENOSYS) {
+				fc->no_copy_file_range = 1;
+				err = -EOPNOTSUPP;
+			}
+			bytes_copied = outarg.size;
+		}
+
+		if (!err && bytes_copied > len)
+			err = -EIO;
+
+		if (err)
+			goto out;
+
+		truncate_inode_pages_range(inode_out->i_mapping,
+					   ALIGN_DOWN(pos_out, PAGE_SIZE),
+					   ALIGN(pos_out + bytes_copied, PAGE_SIZE) - 1);
+
+		if (fc->writeback_cache) {
+			fuse_write_update_size(inode_out, pos_out + bytes_copied);
+			file_update_time(file_out);
+		}
+
+		fuse_invalidate_attr(inode_out);
+
+		err = bytes_copied;
 	}
-	if (!err && outarg.size > len)
-		err = -EIO;
-
-	if (err)
-		goto out;
-
-	truncate_inode_pages_range(inode_out->i_mapping,
-				   ALIGN_DOWN(pos_out, PAGE_SIZE),
-				   ALIGN(pos_out + outarg.size, PAGE_SIZE) - 1);
-
-	if (fc->writeback_cache) {
-		fuse_write_update_size(inode_out, pos_out + outarg.size);
-		file_update_time(file_out);
-	}
-
-	fuse_invalidate_attr(inode_out);
-
-	err = outarg.size;
 out:
 	if (is_unstable)
 		clear_bit(FUSE_I_SIZE_UNSTABLE, &fi_out->state);
@@ -3709,6 +3751,12 @@ static ssize_t fuse_copy_file_range(struct file *src_file, loff_t src_off,
 				    size_t len, unsigned int flags)
 {
 	ssize_t ret;
+
+	ret = fuse_passthrough_copy_file_range(src_file, src_off,
+					       dst_file, dst_off,
+					       len, flags);
+	if (ret != -EOPNOTSUPP)
+		return ret;
 
 	ret = __fuse_copy_file_range(src_file, src_off, dst_file, dst_off,
 				     len, flags);
@@ -3731,8 +3779,8 @@ static const struct file_operations fuse_file_operations = {
 	.lock		= fuse_file_lock,
 	.get_unmapped_area = thp_get_unmapped_area,
 	.flock		= fuse_file_flock,
-	.splice_read	= generic_file_splice_read,
-	.splice_write	= iter_file_splice_write,
+	.splice_read	= fuse_passthrough_splice_read,
+	.splice_write	= fuse_passthrough_splice_write,
 	.unlocked_ioctl	= fuse_file_ioctl,
 	.compat_ioctl	= fuse_file_compat_ioctl,
 	.poll		= fuse_file_poll,

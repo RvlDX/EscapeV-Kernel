@@ -75,6 +75,7 @@ struct fuse_dentry {
 		u64 time;
 		struct rcu_head rcu;
 	};
+	unsigned int epoch;
 
 #ifdef CONFIG_FUSE_BPF
 	struct path backing_path;
@@ -238,6 +239,18 @@ struct fuse_mount;
 struct fuse_release_args;
 
 /**
+ * Refcounted backing file descriptor registered via Linux 6.9+
+ * FUSE_DEV_IOC_BACKING_OPEN and attached to open FUSE files via
+ * FOPEN_PASSTHROUGH + backing_id.
+ */
+struct fuse_backing {
+	struct file *file;
+	struct cred *cred;
+	refcount_t count;
+	struct rcu_head rcu;
+};
+
+/**
  * Reference to lower filesystem file for read/write operations handled in
  * passthrough mode.
  * This struct also tracks the credentials to be used for handling read/write
@@ -246,6 +259,7 @@ struct fuse_release_args;
 struct fuse_passthrough {
 	struct file *filp;
 	struct cred *cred;
+	struct fuse_backing *backing;
 };
 
 /** FUSE specific file data */
@@ -443,6 +457,9 @@ struct fuse_req {
 
 	/* Request flags, updated with test/set/clear_bit() */
 	unsigned long flags;
+
+	/* Request creation timestamp in jiffies (for FUSE_REQUEST_TIMEOUT) */
+	unsigned long create_time;
 
 	/* The request input header */
 	struct {
@@ -820,6 +837,12 @@ struct fuse_conn {
 	/** Does the filesystem support copy_file_range? */
 	unsigned no_copy_file_range:1;
 
+	/** Does the filesystem support copy_file_range_64 (ABI 7.45)? */
+	unsigned no_copy_file_range_64:1;
+
+	/** Allow shared mmap on FOPEN_DIRECT_IO files (ABI 7.39) */
+	unsigned direct_io_allow_mmap:1;
+
 	/* Send DESTROY request */
 	unsigned int destroy:1;
 
@@ -835,8 +858,14 @@ struct fuse_conn {
 	/* Auto-mount submounts announced by the server */
 	unsigned int auto_submounts:1;
 
-	/** Passthrough mode for read/write IO */
+	/** Passthrough mode for read/write IO (legacy Android ABI) */
 	unsigned int passthrough:1;
+
+	/** Upstream Linux 6.9+ passthrough mode (FUSE_DEV_IOC_BACKING_OPEN) */
+	unsigned int passthrough_ext:1;
+
+	/** Maximum stacking depth negotiated for passthrough_ext */
+	unsigned int max_stack_depth;
 
 	/** BPF Only, no Daemon running */
 	unsigned int no_daemon:1;
@@ -865,6 +894,15 @@ struct fuse_conn {
 	/** Version counter for attribute changes */
 	atomic64_t attr_version;
 
+	/** Connection epoch incremented by FUSE_NOTIFY_INC_EPOCH (ABI 7.44) */
+	atomic_t epoch;
+
+	/** Optional request timeout monitor (FUSE_REQUEST_TIMEOUT, ABI 7.43) */
+	struct {
+		unsigned long req_timeout;
+		struct delayed_work work;
+	} timeout;
+
 	/** Called on final put */
 	void (*release)(struct fuse_conn *);
 
@@ -885,11 +923,17 @@ struct fuse_conn {
 	/** List of filesystems using this connection */
 	struct list_head mounts;
 
-	/** IDR for passthrough requests */
+	/** IDR for legacy passthrough requests */
 	struct idr passthrough_req;
 
 	/** Protects passthrough_req */
 	spinlock_t passthrough_req_lock;
+
+	/** IDR for Linux 6.9+ refcounted backing files */
+	struct idr backing_files_map;
+
+	/** Protects backing_files_map */
+	spinlock_t backing_lock;
 };
 
 /*
@@ -1117,6 +1161,9 @@ void fuse_request_end(struct fuse_req *req);
 /* Abort all requests */
 void fuse_abort_conn(struct fuse_conn *fc);
 void fuse_wait_aborted(struct fuse_conn *fc);
+void fuse_init_server_timeout(struct fuse_conn *fc, unsigned int timeout);
+void fuse_cancel_server_timeout(struct fuse_conn *fc);
+void fuse_dentry_set_epoch(struct dentry *entry, unsigned int epoch);
 
 /**
  * Invalidate inode attributes
@@ -1338,12 +1385,26 @@ void fuse_dax_cancel_work(struct fuse_conn *fc);
 /* passthrough.c */
 void fuse_copyattr(struct file *dst_file, struct file *src_file);
 int fuse_passthrough_open(struct fuse_dev *fud, u32 lower_fd);
+int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map);
+int fuse_backing_close(struct fuse_conn *fc, int backing_id);
+void fuse_backing_files_free(struct fuse_conn *fc);
 int fuse_passthrough_setup(struct fuse_conn *fc, struct fuse_file *ff,
 			   struct fuse_open_out *openarg);
 void fuse_passthrough_release(struct fuse_passthrough *passthrough);
 ssize_t fuse_passthrough_read_iter(struct kiocb *iocb, struct iov_iter *to);
 ssize_t fuse_passthrough_write_iter(struct kiocb *iocb, struct iov_iter *from);
 ssize_t fuse_passthrough_mmap(struct file *file, struct vm_area_struct *vma);
+int fuse_passthrough_fsync(struct file *file, loff_t start, loff_t end,
+			   int datasync);
+ssize_t fuse_passthrough_splice_read(struct file *in, loff_t *ppos,
+				     struct pipe_inode_info *pipe, size_t len,
+				     unsigned int flags);
+ssize_t fuse_passthrough_splice_write(struct pipe_inode_info *pipe,
+				      struct file *out, loff_t *ppos,
+				      size_t len, unsigned int flags);
+ssize_t fuse_passthrough_copy_file_range(struct file *file_in, loff_t pos_in,
+					 struct file *file_out, loff_t pos_out,
+					 size_t len, unsigned int flags);
 
 /* backing.c */
 
