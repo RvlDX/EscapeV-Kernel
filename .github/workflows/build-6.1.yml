@@ -1,0 +1,885 @@
+name: Build EscapeV Kernel 6.1 (Phase 1 Baseline)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create GitHub Release with flashable zip & modules"
+        type: boolean
+        default: false
+      merge_builtin:
+        description: "Force vendor fragment =m to =y (default false: keep official Onefac GKI 6.1 module architecture)"
+        type: boolean
+        default: false
+      build_oot_modules:
+        description: "Build Onefac sm6375-modules (26 out-of-tree modules)"
+        type: boolean
+        default: true
+      devicetrees_repo:
+        description: "GitHub repo for sm6375-devicetrees"
+        type: string
+        default: "Onefac/android_kernel_xiaomi_sm6375-devicetrees"
+      devicetrees_branch:
+        description: "Branch for sm6375-devicetrees"
+        type: string
+        default: "lineage-24.0"
+      modules_repo:
+        description: "GitHub repo for sm6375-modules"
+        type: string
+        default: "Onefac/android_kernel_xiaomi_sm6375-modules"
+      modules_branch:
+        description: "Branch for sm6375-modules"
+        type: string
+        default: "lineage-24.0"
+  push:
+    branches:
+      - 17-experimental-6.1
+    tags:
+      - "v6.1*"
+
+concurrency:
+  group: build-6.1-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ARCH: arm64
+  SUBARCH: arm64
+  KBUILD_BUILD_USER: hiro
+  KBUILD_BUILD_HOST: github-actions
+  KBUILD_BUILD_TIMESTAMP: "Sun Nov 1 12:34:56 UTC 2026"
+  KBUILD_BUILD_VERSION: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    outputs:
+      zip_name: ${{ steps.package.outputs.zip_name }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+      zip_size: ${{ steps.package.outputs.zip_size }}
+      modules_archive: ${{ steps.package.outputs.modules_archive }}
+      modules_sha256: ${{ steps.package.outputs.modules_sha256 }}
+      modules_size: ${{ steps.package.outputs.modules_size }}
+      kernel_release: ${{ steps.build_kernel.outputs.kernel_release }}
+
+    steps:
+      - name: Checkout kernel source (SHA-256 repo)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+
+      - name: Clone external Onefac trees (devicetrees, modules, device_veux)
+        env:
+          DT_REPO: ${{ inputs.devicetrees_repo || 'Onefac/android_kernel_xiaomi_sm6375-devicetrees' }}
+          DT_BRANCH: ${{ inputs.devicetrees_branch || 'lineage-24.0' }}
+          MOD_REPO: ${{ inputs.modules_repo || 'Onefac/android_kernel_xiaomi_sm6375-modules' }}
+          MOD_BRANCH: ${{ inputs.modules_branch || 'lineage-24.0' }}
+          BUILD_OOT: ${{ (github.event_name != 'workflow_dispatch' || inputs.build_oot_modules) && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/../sm6375-devicetrees" "$GITHUB_WORKSPACE/../sm6375-modules" "$GITHUB_WORKSPACE/../device_veux"
+          git clone --depth=1 --branch "$DT_BRANCH" "https://github.com/${DT_REPO}.git" "$GITHUB_WORKSPACE/../sm6375-devicetrees"
+          if [ "$BUILD_OOT" = "1" ]; then
+            git clone --depth=1 --branch "$MOD_BRANCH" "https://github.com/${MOD_REPO}.git" "$GITHUB_WORKSPACE/../sm6375-modules"
+          fi
+          git clone --depth=1 --filter=blob:none --sparse --branch lineage-24.0 "https://github.com/Onefac/android_device_xiaomi_veux.git" "$GITHUB_WORKSPACE/../device_veux"
+          git -C "$GITHUB_WORKSPACE/../device_veux" sparse-checkout set modules
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential flex libssl-dev libelf-dev \
+            zip unzip xz-utils cpio python3 rsync dwarves kmod \
+            device-tree-compiler gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Restore AOSP Clang r487747c cache
+        id: clang-cache
+        uses: actions/cache@v5
+        with:
+          path: /home/runner/clang-r487747c
+          key: aosp-clang-r487747c-linux-x64-v1
+
+      - name: Download AOSP Clang r487747c (Official GKI 6.1)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /home/runner/clang-r487747c
+          curl -fL --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz" \
+            | tar -xz -C /home/runner/clang-r487747c
+
+      - name: Add AOSP Clang to PATH
+        run: |
+          CLANG_BIN="/home/runner/clang-r487747c/bin/clang"
+          test -x "$CLANG_BIN"
+          echo "/home/runner/clang-r487747c/bin" >> "$GITHUB_PATH"
+          "$CLANG_BIN" --version
+
+      - name: Link sm6375-devicetrees & stage OOT dt-bindings headers
+        run: |
+          set -euo pipefail
+          rm -rf arch/arm64/boot/dts/vendor
+          ln -s "$PWD/../sm6375-devicetrees" arch/arm64/boot/dts/vendor
+          ls -la arch/arm64/boot/dts/vendor/qcom/Makefile
+          if [ -d "$PWD/../sm6375-modules" ]; then
+            find "$PWD/../sm6375-modules" -type f -path '*/dt-bindings/*.h' -exec cp -vf {} include/dt-bindings/ \;
+          fi
+          test -f include/dt-bindings/msm-camera.h
+
+      - name: Configure baseline defconfig (Opsi A - Official Onefac GKI Modules)
+        env:
+          MERGE_BUILTIN: ${{ (github.event_name == 'workflow_dispatch' && inputs.merge_builtin) && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          export CC=clang LLVM=1 LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make O=out gki_defconfig
+
+          scripts/kconfig/merge_config.sh -m -r -O out out/.config \
+            arch/arm64/configs/vendor/blair_GKI.config \
+            arch/arm64/configs/vendor/veux_GKI.config
+
+          if [ "$MERGE_BUILTIN" = "1" ]; then
+            echo "Optional MERGE_BUILTIN=1 requested; converting safe vendor =m options to =y..."
+            python3 - <<'PY'
+          import pathlib, re
+          cfg_path = pathlib.Path("out/.config")
+          frags = [
+              pathlib.Path("arch/arm64/configs/vendor/blair_GKI.config"),
+              pathlib.Path("arch/arm64/configs/vendor/veux_GKI.config"),
+          ]
+          # Never force initcall-sensitive QCOM hooks/WALT/minidump/dload/debug modules to =y
+          skip_y = {
+              "CONFIG_SCHED_WALT", "CONFIG_QCOM_MINIDUMP", "CONFIG_QCOM_VA_MINIDUMP",
+              "CONFIG_QCOM_RAMDUMP", "CONFIG_POWER_RESET_QCOM_DOWNLOAD_MODE",
+              "CONFIG_QCOM_CPU_VENDOR_HOOKS", "CONFIG_QCOM_LOGBUF_VENDOR_HOOKS",
+              "CONFIG_QCOM_MEM_HOOKS", "CONFIG_MSM_RDBG", "CONFIG_QCOM_EUD",
+          }
+          want_y = set()
+          for f in frags:
+              for line in f.read_text().splitlines():
+                  m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=m$", line.strip())
+                  if m and m.group(1) not in skip_y and not any(k in m.group(1) for k in ("CORESIGHT", "STM", "DEBUG", "TEST")):
+                      want_y.add(m.group(1))
+          lines = cfg_path.read_text().splitlines()
+          converted = 0
+          out_lines = []
+          for line in lines:
+              m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=m$", line)
+              if m and m.group(1) in want_y:
+                  out_lines.append(f"{m.group(1)}=y")
+                  converted += 1
+              else:
+                  out_lines.append(line)
+          cfg_path.write_text("\n".join(out_lines) + "\n")
+          print(f"Converted {converted} safe =m options to =y before olddefconfig.")
+          PY
+          fi
+
+          # Strip 6+ MiB embedded BTF/DWARF bloat so uncompressed Image stays ~28-31 MiB,
+          # disable forced download-mode/wdog-bite on panic, and keep pstore/ramoops enabled.
+          scripts/config --file out/.config \
+            -d LOCALVERSION_AUTO \
+            -d DEBUG_INFO_BTF \
+            -d DEBUG_INFO_BTF_MODULES \
+            -d DEBUG_INFO_DWARF4 \
+            -d DEBUG_INFO_DWARF5 \
+            -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+            -e DEBUG_INFO_NONE \
+            -d POWER_RESET_QCOM_DOWNLOAD_MODE_DEFAULT \
+            -d QCOM_FORCE_WDOG_BITE_ON_PANIC \
+            -e MEMCG \
+            -e TMPFS_XATTR \
+            -e TMPFS_POSIX_ACL \
+            -e MODULES \
+            -e MODULE_UNLOAD \
+            -e PSTORE \
+            -e PSTORE_CONSOLE \
+            -e PSTORE_PMSG \
+            -e PSTORE_RAM
+
+          make O=out olddefconfig
+
+          for req in \
+            CONFIG_TARGET_PRODUCT_VEUX=y \
+            CONFIG_ARCH_BLAIR=y \
+            CONFIG_MODULES=y \
+            CONFIG_MEMCG=y \
+            CONFIG_PSTORE_RAM=y; do
+            grep -q "^${req}$" out/.config || { echo "::error::Missing required config: $req"; exit 1; }
+          done
+          echo "CONFIG_DEBUG_INFO_BTF status: $(grep 'DEBUG_INFO_BTF' out/.config || echo unset)"
+          echo "Remaining =m entries in out/.config: $(grep -c '=m$' out/.config || true)"
+
+      - name: Build raw Image, DTBs, external techpack DTBOs, and in-tree modules
+        id: build_kernel
+        run: |
+          set -euo pipefail
+          export CC=clang LLVM=1 LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" Image dtbs modules
+
+          # Build all sm6375-devicetrees techpack DTBO subdirectories (display, graphics, camera, video, wlan, bt, data, dsp)
+          for dt_sub in display graphics camera video wlan bt data dsp; do
+            DT_MOD="arch/arm64/boot/dts/vendor/qcom/${dt_sub}"
+            if [ -f "${DT_MOD}/Kbuild" ]; then
+              echo "=== Building external DTBOs: ${dt_sub} ==="
+              if ! make -j"$(nproc)" O=out KCFLAGS="-Wno-error" DTC_FLAGS="-@" \
+                  KBUILD_DTC_INCLUDE="$PWD/arch/arm64/boot/dts/vendor/qcom $PWD/arch/arm64/boot/dts/vendor/qcom/${dt_sub}" \
+                  dtstree="${DT_MOD}" dtbs; then
+                if [ "$dt_sub" = "display" ] || [ "$dt_sub" = "graphics" ]; then
+                  echo "::error::Critical techpack DTBO build failed: ${dt_sub}"
+                  exit 1
+                fi
+                echo "::warning::Optional techpack DTBO build failed: ${dt_sub}"
+              fi
+            fi
+          done
+
+          KERNEL_RELEASE="$(cat out/include/config/kernel.release)"
+          echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
+
+          IMAGE_BYTES=$(stat -c%s out/arch/arm64/boot/Image)
+          IMAGE_MIB=$(( (IMAGE_BYTES + 1048575) / 1048576 ))
+          echo "Kernel release: $KERNEL_RELEASE"
+          echo "Raw Image size: ${IMAGE_MIB} MiB (${IMAGE_BYTES} bytes)"
+          if [ "$IMAGE_MIB" -ge 39 ]; then
+            echo "::warning::Raw Image size (${IMAGE_MIB} MiB) is close to 40 MiB!"
+          fi
+
+          mkdir -p out/modules_staging
+          make O=out INSTALL_MOD_PATH="$PWD/out/modules_staging" INSTALL_MOD_STRIP=1 modules_install
+
+      - name: Build Onefac out-of-tree modules (26 modules)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_oot_modules }}
+        run: |
+          set -euo pipefail
+          export CC=clang LLVM=1 LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          MODULES_ROOT="$PWD/../sm6375-modules"
+          RMNET_CORE="$MODULES_ROOT/qcom/opensource/datarmnet/core"
+          RMNET_SHS="$MODULES_ROOT/qcom/opensource/datarmnet-ext/shs"
+          EXT_MODULES=(
+            "qcom/opensource/mmrm-driver"
+            "qcom/opensource/video-driver"
+            "qcom/opensource/mm-drivers/hw_fence"
+            "qcom/opensource/mm-drivers/sync_fence"
+            "qcom/opensource/mm-drivers/msm_ext_display"
+            "qcom/opensource/securemsm-kernel"
+            "qcom/opensource/camera-kernel"
+            "qcom/opensource/display-drivers/msm"
+            "qcom/opensource/dsp-kernel"
+            "qcom/opensource/audio-kernel-legacy"
+            "qcom/opensource/graphics-kernel"
+            "qcom/opensource/touch-drivers"
+            "qcom/opensource/datarmnet-ext/mem"
+            "qcom/opensource/dataipa/drivers/platform/msm"
+            "qcom/opensource/datarmnet/core"
+            "qcom/opensource/datarmnet-ext/aps"
+            "qcom/opensource/datarmnet-ext/offload"
+            "qcom/opensource/datarmnet-ext/shs"
+            "qcom/opensource/datarmnet-ext/perf"
+            "qcom/opensource/datarmnet-ext/perf_tether"
+            "qcom/opensource/datarmnet-ext/sch"
+            "qcom/opensource/datarmnet-ext/wlan"
+            "qcom/opensource/wlan/platform"
+            "qcom/opensource/wlan/qcacld-3.0/.wlan"
+            "qcom/opensource/bt-kernel"
+            "nxp/opensource/driver"
+          )
+
+          EXTRA_SYMVERS=""
+          OOT_OK=0
+          OOT_FAIL=0
+          FAILED_LIST=""
+          for rel_mod in "${EXT_MODULES[@]}"; do
+            MOD_PATH="$MODULES_ROOT/$rel_mod"
+            if [ ! -d "$MOD_PATH" ]; then
+              echo "::warning::Skipping missing module dir: $rel_mod"
+              continue
+            fi
+            MOD_FLAGS=(BOARD_PLATFORM=blair TARGET_BOARD_PLATFORM=blair)
+            case "$rel_mod" in
+              "qcom/opensource/mmrm-driver")
+                MOD_FLAGS+=(MMRM_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/video-driver")
+                MOD_FLAGS+=(VIDEO_ROOT="$MOD_PATH" CONFIG_MSM_VIDC_V4L2=m)
+                ;;
+              "qcom/opensource/mm-drivers/hw_fence")
+                MOD_FLAGS+=(MSM_HW_FENCE_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=msm_hw_fence)
+                ;;
+              "qcom/opensource/mm-drivers/sync_fence")
+                MOD_FLAGS+=(SYNC_FENCE_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=sync_fence)
+                ;;
+              "qcom/opensource/mm-drivers/msm_ext_display")
+                MOD_FLAGS+=(MSM_EXT_DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/mm-drivers/" MODNAME=msm_ext_display)
+                ;;
+              "qcom/opensource/securemsm-kernel")
+                MOD_FLAGS+=(SSG_MODULE_ROOT="$MOD_PATH" SSG_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/camera-kernel")
+                MOD_FLAGS+=(CAMERA_KERNEL_ROOT="$MOD_PATH" KERNEL_ROOT="$PWD" MODNAME=camera)
+                ;;
+              "qcom/opensource/display-drivers/msm")
+                MOD_FLAGS+=(DISPLAY_ROOT="$MODULES_ROOT/qcom/opensource/display-drivers" MODNAME=msm_drm CONFIG_DRM_MSM=m)
+                ;;
+              "qcom/opensource/dsp-kernel")
+                MOD_FLAGS+=(DSP_ROOT="$MOD_PATH")
+                ;;
+              "qcom/opensource/audio-kernel-legacy")
+                MOD_FLAGS+=(AUDIO_ROOT="$MOD_PATH" MODNAME=audio_dlkm)
+                ;;
+              "qcom/opensource/graphics-kernel")
+                MOD_FLAGS+=(CONFIG_QCOM_KGSL=m MODNAME=msm_kgsl KGSL_PATH="$MOD_PATH")
+                ;;
+              "qcom/opensource/touch-drivers")
+                MOD_FLAGS+=(TOUCH_ROOT="$MOD_PATH" MODNAME=touch_dlkm)
+                ;;
+              "qcom/opensource/datarmnet-ext/mem")
+                MOD_FLAGS+=(CONFIG_RMNET_MEM=m)
+                ;;
+              "qcom/opensource/datarmnet/core")
+                MOD_FLAGS+=(RMNET_CORE_ROOT="$MOD_PATH" MODNAME=rmnet_core)
+                ;;
+              "qcom/opensource/datarmnet-ext/"*)
+                EXT_SUB="${rel_mod##*/}"
+                EXT_UPPER="$(echo "$EXT_SUB" | tr '[:lower:]' '[:upper:]')"
+                MOD_FLAGS+=(
+                  "CONFIG_RMNET_${EXT_UPPER}=m"
+                  RMNET_CORE_INC_DIR="$RMNET_CORE"
+                  RMNET_CORE_PATH="$RMNET_CORE"
+                  DATARMNET_CORE_PATH="$RMNET_CORE"
+                  RMNET_SHS_INC_DIR="$RMNET_SHS"
+                  RMNET_SHS_PATH="$RMNET_SHS"
+                )
+                ;;
+              "qcom/opensource/wlan/platform")
+                MOD_FLAGS+=(
+                  WLAN_PLATFORM_ROOT="$MOD_PATH"
+                  CONFIG_CNSS_OUT_OF_TREE=y
+                  CONFIG_ICNSS2=m
+                  CONFIG_ICNSS2_QMI=y
+                  CONFIG_ICNSS2_DEBUG=y
+                  CONFIG_CNSS_QMI_SVC=m
+                  CONFIG_WCNSS_MEM_PRE_ALLOC=m
+                  CONFIG_CNSS_UTILS=m
+                  CONFIG_CNSS_GENL=m
+                )
+                ;;
+              "qcom/opensource/wlan/qcacld-3.0/.wlan")
+                MOD_FLAGS+=(
+                  WLAN_ROOT="$MODULES_ROOT/qcom/opensource/wlan/qcacld-3.0"
+                  MODNAME=wlan
+                  CONFIG_QCA_CLD_WLAN=m
+                  CONFIG_QCA_CLD_WLAN_PROFILE=default
+                  CONFIG_IPA_OUT_OF_TREE=y
+                )
+                ;;
+              "qcom/opensource/bt-kernel")
+                MOD_FLAGS+=(
+                  BT_ROOT="$MOD_PATH"
+                  BT_KERNEL_ROOT="$MOD_PATH"
+                  CONFIG_BT_HW_SECURE_DISABLE=y
+                  CONFIG_MSM_BT_POWER=m
+                  CONFIG_BTFM_SLIM=m
+                )
+                ;;
+              "nxp/opensource/driver")
+                MOD_FLAGS+=(NFC_ROOT="$MOD_PATH")
+                ;;
+            esac
+            echo "=== Building OOT module: $rel_mod ==="
+            if make -j"$(nproc)" O=out \
+                KERNEL_SRC="$PWD" \
+                M="$MOD_PATH" \
+                KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
+                KCFLAGS="-Wno-error" \
+                "${MOD_FLAGS[@]}" \
+                modules; then
+              make O=out \
+                KERNEL_SRC="$PWD" \
+                M="$MOD_PATH" \
+                KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMVERS" \
+                "${MOD_FLAGS[@]}" \
+                INSTALL_MOD_PATH="$PWD/out/modules_staging" \
+                INSTALL_MOD_STRIP=1 \
+                modules_install
+              if [ -f "$MOD_PATH/Module.symvers" ]; then
+                EXTRA_SYMVERS="${EXTRA_SYMVERS:+$EXTRA_SYMVERS }$MOD_PATH/Module.symvers"
+              fi
+              OOT_OK=$((OOT_OK + 1))
+            else
+              echo "::warning::OOT module failed to build: $rel_mod"
+              FAILED_LIST="${FAILED_LIST} ${rel_mod}"
+              OOT_FAIL=$((OOT_FAIL + 1))
+            fi
+          done
+          echo "OOT modules summary: ${OOT_OK} succeeded, ${OOT_FAIL} failed."
+          if [ -n "$FAILED_LIST" ]; then
+            echo "Failed OOT modules:${FAILED_LIST}"
+          fi
+
+          # Hard gate: display, GPU, and touchscreen modules MUST exist
+          for must_ko in msm_drm.ko msm_kgsl.ko goodix_core.ko; do
+            if ! find out/modules_staging -type f -name "$must_ko" | grep -q .; then
+              echo "::error::Critical OOT module missing: $must_ko"
+              exit 1
+            fi
+          done
+
+      - name: Verify vermagic & generate flat vendor_boot modules bundle
+        run: |
+          set -euo pipefail
+          KERNEL_RELEASE="${{ steps.build_kernel.outputs.kernel_release }}"
+          KO_COUNT=0
+          MISMATCH=0
+          while IFS= read -r -d '' ko; do
+            KO_COUNT=$((KO_COUNT + 1))
+            VM="$(/usr/sbin/modinfo -F vermagic "$ko" 2>/dev/null || true)"
+            if [ -z "$VM" ]; then
+              VM="$(strings "$ko" | grep -m1 "^vermagic=" | cut -d= -f2- || true)"
+            fi
+            if [ -z "$VM" ]; then
+              echo "::warning::No vermagic string found in $ko (skipping strict check)"
+            elif [[ "$VM" != "$KERNEL_RELEASE "* ]]; then
+              echo "::error::Vermagic mismatch in $ko: '$VM' (expected prefix '$KERNEL_RELEASE ')"
+              MISMATCH=$((MISMATCH + 1))
+            fi
+          done < <(find out/modules_staging -type f -name '*.ko' -print0)
+
+          if [ "$MISMATCH" -gt 0 ]; then
+            exit 1
+          fi
+          echo "Verified $KO_COUNT kernel modules matching release $KERNEL_RELEASE"
+
+          # Compute transitive depmod closure over ALL built .ko files, then bundle ONLY:
+          #   1. Onefac modules.load.first_stage (90 boot-critical SoC/UFS/clock/pinctrl/regulator modules)
+          #   2. Onefac modules.load.recovery (68 recovery/USB-ADB/display/touch/TrustZone/battery modules)
+          #   3. Core Android graphics/TrustZone/DSP OOT modules (msm_kgsl, msm_ext_display, focaltech_tp, qce50, adsprpc, etc.)
+          #   4. Any transitive .ko dependency required by (1)-(3) per depmod!
+          ALL_FLAT_ROOT="$PWD/out/all_flat_modules_root"
+          ALL_FLAT_DIR="$ALL_FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
+          FLAT_ROOT="$PWD/out/ramdisk_modules_root"
+          FLAT_DIR="$FLAT_ROOT/lib/modules/$KERNEL_RELEASE"
+          rm -rf "$ALL_FLAT_ROOT" "$FLAT_ROOT"
+          mkdir -p "$ALL_FLAT_DIR" "$FLAT_DIR"
+
+          while IFS= read -r -d '' ko; do
+            cp -f "$ko" "$ALL_FLAT_DIR/$(basename "$ko")"
+          done < <(find out/modules_staging -type f -name '*.ko' -print0)
+
+          /usr/sbin/depmod -b "$ALL_FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+
+          python3 - "$ALL_FLAT_DIR" "$FLAT_DIR" "../device_veux/modules" "modules.vendor_blocklist.msm.blair" <<'PY'
+          import pathlib, shutil, sys
+
+          all_dir = pathlib.Path(sys.argv[1])
+          flat_dir = pathlib.Path(sys.argv[2])
+          dev_mod_dir = pathlib.Path(sys.argv[3])
+          blocklist_file = pathlib.Path(sys.argv[4])
+
+          all_kos = {p.name: p for p in all_dir.glob("*.ko")}
+          blocked = set()
+          if blocklist_file.exists():
+              for line in blocklist_file.read_text().splitlines():
+                  parts = line.strip().split()
+                  if len(parts) >= 2 and parts[0] in ("blocklist", "blacklist"):
+                      blocked.add(parts[1].replace("-", "_"))
+
+          def is_blocked(ko_name: str) -> bool:
+              return ko_name[:-3].replace("-", "_") in blocked
+
+          def read_list(path: pathlib.Path):
+              if not path.exists():
+                  return []
+              return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+
+          # Parse depmod graph from ALL built modules
+          deps = {}
+          dep_file = all_dir / "modules.dep"
+          if dep_file.exists():
+              for line in dep_file.read_text().splitlines():
+                  if ":" not in line:
+                      continue
+                  mod, rest = line.split(":", 1)
+                  deps[pathlib.Path(mod.strip()).name] = [pathlib.Path(d.strip()).name for d in rest.split() if d.strip()]
+
+          fs_list = read_list(dev_mod_dir / "modules.load.first_stage")
+          rec_list = read_list(dev_mod_dir / "modules.load.recovery")
+          extra_boot_oot = [
+              "msm_ext_display.ko",
+              "msm_kgsl.ko",
+              "focaltech_tp.ko",
+              "qce50_dlkm.ko",
+              "qcedev-mod_dlkm.ko",
+              "qcrypto-msm_dlkm.ko",
+              "qrng_dlkm.ko",
+              "hdcp_qseecom_dlkm.ko",
+              "tz_log_dlkm.ko",
+              "frpc-adsprpc.ko",
+              "cdsp-loader.ko",
+              "msm_video.ko",
+              "btpower.ko",
+              "bt_fm_slim.ko",
+              "nxp-nci.ko",
+          ]
+
+          def resolve_ordered(seed_lists):
+              ordered = []
+              seen = set()
+              def add_with_deps(mod):
+                  if mod in seen or mod not in all_kos or is_blocked(mod):
+                      return
+                  seen.add(mod)
+                  for d in deps.get(mod, []):
+                      add_with_deps(d)
+                  ordered.append(mod)
+              for lst in seed_lists:
+                  for m in lst:
+                      add_with_deps(m)
+              return ordered
+
+          rec_ordered = resolve_ordered([fs_list, rec_list])
+          boot_ordered = resolve_ordered([fs_list, rec_list, extra_boot_oot])
+
+          for mod in boot_ordered:
+              shutil.copy2(all_kos[mod], flat_dir / mod)
+
+          (flat_dir / "modules.load").write_text("\n".join(boot_ordered) + "\n")
+          (flat_dir / "modules.load.recovery").write_text("\n".join(rec_ordered) + "\n")
+          print(f"Selected {len(boot_ordered)} boot modules ({len(rec_ordered)} recovery modules) from {len(all_kos)} built .ko.")
+          PY
+
+          /usr/sbin/depmod -b "$FLAT_ROOT" -F out/System.map "$KERNEL_RELEASE"
+
+          # Verify every dependency in final modules.dep is present in FLAT_DIR
+          python3 - "$FLAT_DIR" <<'PY'
+          import pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          present = {p.name for p in d.glob("*.ko")}
+          missing = []
+          for line in (d / "modules.dep").read_text().splitlines():
+              if ":" not in line:
+                  continue
+              mod, rest = line.split(":", 1)
+              for dep in rest.split():
+                  dep_name = pathlib.Path(dep).name
+                  if dep_name not in present:
+                      missing.append((mod.strip(), dep_name))
+          if missing:
+              print("MISSING MODULE DEPS:", missing)
+              raise SystemExit(1)
+          print(f"Verified 0 missing dependencies across {len(present)} bundled .ko modules.")
+          PY
+
+          echo "=== modules.load (first 20 & last 20) ==="
+          head -n 20 "$FLAT_DIR/modules.load"
+          echo "..."
+          tail -n 20 "$FLAT_DIR/modules.load"
+          du -sh "$FLAT_DIR"
+
+      - name: Merge full veux DTB, fix root IDs & bootargs & package AnyKernel3 zip (raw Image + erase_dtbo)
+        id: package
+        run: |
+          set -euo pipefail
+          KERNEL_RELEASE="${{ steps.build_kernel.outputs.kernel_release }}"
+          DTB_BLAIR="out/arch/arm64/boot/dts/vendor/qcom/blair.dtb"
+          DTBO_VEUX="out/arch/arm64/boot/dts/vendor/qcom/veux-sm6375-overlay.dtbo"
+          test -f "$DTB_BLAIR"
+          test -f "$DTBO_VEUX"
+
+          find_dtbo() {
+            local name="$1"
+            local p
+            p="$(find out/arch/arm64/boot/dts/vendor/qcom arch/arm64/boot/dts/vendor/qcom -type f -name "$name" 2>/dev/null | head -n1 || true)"
+            echo "$p"
+          }
+
+          # Apply base-level blair techpack overlays, then veux board overlays in dependency order
+          CUR_DTB="out/veux-full-merged.dtb"
+          cp -f "$DTB_BLAIR" "$CUR_DTB"
+
+          BASE_OVERLAYS=(
+            "blair-sde.dtbo"
+            "blair-gpu.dtbo"
+            "blair-camera.dtbo"
+            "blair-vidc.dtbo"
+            "blair-cnss.dtbo"
+            "blair-bt.dtbo"
+            "blair-ipa.dtbo"
+            "blair-dsp.dtbo"
+          )
+          BOARD_OVERLAYS=(
+            "veux-sm6375-overlay.dtbo"
+            "veux-sde-display-overlay.dtbo"
+            "veux-camera-sensor.dtbo"
+          )
+
+          apply_overlay() {
+            local ov_name="$1"
+            local required="$2"
+            local ov_path
+            ov_path="$(find_dtbo "$ov_name")"
+            if [ -z "$ov_path" ]; then
+              if [ "$required" = "1" ]; then
+                echo "::error::Required DTBO not found: $ov_name"
+                exit 1
+              fi
+              echo "::warning::Optional DTBO not found (skipping): $ov_name"
+              return 0
+            fi
+            echo "Applying overlay: $ov_path"
+            fdtoverlay -i "$CUR_DTB" -o "${CUR_DTB}.next" "$ov_path"
+            mv -f "${CUR_DTB}.next" "$CUR_DTB"
+          }
+
+          for ov in "${BASE_OVERLAYS[@]}"; do
+            req=0
+            [ "$ov" = "blair-sde.dtbo" ] || [ "$ov" = "blair-gpu.dtbo" ] && req=1
+            apply_overlay "$ov" "$req"
+          done
+          for ov in "${BOARD_OVERLAYS[@]}"; do
+            req=0
+            [ "$ov" = "veux-sm6375-overlay.dtbo" ] || [ "$ov" = "veux-sde-display-overlay.dtbo" ] && req=1
+            apply_overlay "$ov" "$req"
+          done
+
+          # Restore exact veux root IDs matching working 5.4 DTB and sanitize chosen/bootargs
+          fdtput -t s "$CUR_DTB" / model "Qualcomm Technologies, Inc. VEUX QRD NOPMI"
+          fdtput -t s "$CUR_DTB" / compatible "qcom,blair-qrd" "qcom,blair" "qcom,qrd"
+          fdtput -t x "$CUR_DTB" / qcom,msm-id 0x1fb 0x10000 0x242 0x10000
+          fdtput -t x "$CUR_DTB" / qcom,board-id 0x1000b 0x0
+          fdtput -t x "$CUR_DTB" / qcom,pmic-id-size 0x4
+          fdtput -t x "$CUR_DTB" / qcom,pmic-id 0x2d 0x0 0x0 0x0
+          fdtput -t s "$CUR_DTB" /chosen bootargs "log_buf_len=256K rcupdate.rcu_expedited=1 rcu_nocbs=0-7 kpti=off noirqdebug fw_devlink=permissive"
+
+          # Hard gate: verify merged DTB contains exact veux IDs, permissive fw_devlink, display, splash, GPU, touch
+          dtc -I dtb -O dts -o out/veux-full-merged.dts "$CUR_DTB" 2>/dev/null
+          head -n 20 out/veux-full-merged.dts
+          for sym in \
+            'qcom,board-id = <0x1000b 0x00>' \
+            'qcom,pmic-id = <0x2d 0x00 0x00 0x00>' \
+            'fw_devlink=permissive' \
+            'cont_splash_region' \
+            'mdss_mdp' \
+            'qcom,mdss_dsi_k6s_38_0c_0a_fhdp_dsc_vid' \
+            'display_panel_avdd' \
+            'kgsl-3d0' \
+            'goodix'; do
+            if ! grep -q "$sym" out/veux-full-merged.dts; then
+              echo "::error::Merged veux DTB is missing required node/property: $sym"
+              exit 1
+            fi
+          done
+          echo "Verified merged veux DTB ($(stat -c%s "$CUR_DTB") bytes) contains veux IDs, display, splash, GPU, and touch nodes."
+
+          # Package single self-contained AnyKernel3 zip:
+          # raw uncompressed Image + full merged veux dtb + /lib/modules (first_stage + recovery + core OOT)
+          # NOTE: no synthetic dtbo.img; anykernel.sh calls erase_dtbo (proven to avoid ABL fastboot bounce).
+          FLAT_DIR="$PWD/out/ramdisk_modules_root/lib/modules/$KERNEL_RELEASE"
+          WORK=ak3
+          rm -rf "$WORK"
+          cp -a .github/anykernel3 "$WORK"
+          cp out/arch/arm64/boot/Image "$WORK/Image"
+          cp "$CUR_DTB" "$WORK/dtb"
+          mkdir -p "$WORK/modules"
+          cp -f "$FLAT_DIR"/*.ko "$WORK/modules/"
+          for meta in modules.load modules.load.recovery modules.dep modules.softdep modules.alias; do
+            [ -f "$FLAT_DIR/$meta" ] && cp -f "$FLAT_DIR/$meta" "$WORK/modules/"
+          done
+          echo "Bundled $(find "$WORK/modules" -name '*.ko' | wc -l) .ko modules inside AnyKernel3 zip."
+
+          sed -i "s|^kernel.string=.*|kernel.string=EscapeV-6.1-Baseline (${KERNEL_RELEASE}) - hiro|" "$WORK/anykernel.sh"
+
+          find "$WORK" -type d -exec chmod 0775 {} +
+          find "$WORK" -type f -exec chmod 0664 {} +
+          for f in Image anykernel.sh META-INF/com/google/android/update-binary \
+                   tools/ak3-core.sh tools/ak3-custom.sh tools/busybox tools/fdtput tools/magiskboot; do
+            [ -f "$WORK/$f" ] && chmod 0775 "$WORK/$f"
+          done
+
+          DATE_TAG="$(date +%Y%m%d)"
+          ZIP="EscapeV-6.1-Baseline-${DATE_TAG}.zip"
+          MOD_TAR="EscapeV-6.1-modules-${DATE_TAG}.tar.gz"
+
+          (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
+          tar -C out/modules_staging -czf "$MOD_TAR" .
+          ZIP_SHA256="$(sha256sum "$ZIP" | awk '{print $1}')"
+          MOD_SHA256="$(sha256sum "$MOD_TAR" | awk '{print $1}')"
+          ZIP_SIZE="$(ls -lh "$ZIP" | awk '{print $5}')"
+          MOD_SIZE="$(ls -lh "$MOD_TAR" | awk '{print $5}')"
+          echo "${ZIP_SHA256}  ${ZIP}"
+          echo "${MOD_SHA256}  ${MOD_TAR}"
+          ls -lh "$ZIP" "$MOD_TAR"
+
+          echo "zip_name=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "zip_sha256=$ZIP_SHA256" >> "$GITHUB_OUTPUT"
+          echo "zip_size=$ZIP_SIZE" >> "$GITHUB_OUTPUT"
+          echo "modules_archive=$MOD_TAR" >> "$GITHUB_OUTPUT"
+          echo "modules_sha256=$MOD_SHA256" >> "$GITHUB_OUTPUT"
+          echo "modules_size=$MOD_SIZE" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### ${ZIP}"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| \`${ZIP}\` | \`${ZIP_SIZE}\` | \`${ZIP_SHA256}\` |"
+            echo "| \`${MOD_TAR}\` | \`${MOD_SIZE}\` | \`${MOD_SHA256}\` |"
+            echo ""
+            echo "- Branch: \`${GITHUB_REF_NAME}\`"
+            echo "- Commit: \`${GITHUB_SHA:0:9}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload kernel zip
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.zip_name }}
+          archive: false
+
+      - name: Upload modules archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.modules_archive }}
+          archive: false
+
+      - name: Send build to Telegram
+        if: always()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          JOB_STATUS: ${{ job.status }}
+          ZIP: ${{ steps.package.outputs.zip_name }}
+          ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+          ZIP_SIZE: ${{ steps.package.outputs.zip_size }}
+          MOD_TAR: ${{ steps.package.outputs.modules_archive }}
+          MOD_SHA256: ${{ steps.package.outputs.modules_sha256 }}
+          MOD_SIZE: ${{ steps.package.outputs.modules_size }}
+          KERNEL_RELEASE: ${{ steps.build_kernel.outputs.kernel_release }}
+        run: |
+          set -e
+          TG_TOKEN="${TG_TOKEN//[$'\t\r\n ']}"
+          TG_CHAT_ID="${TG_CHAT_ID//[$'\t\r\n ']}"
+          TG_THREAD_ID="${TG_THREAD_ID//[$'\t\r\n ']}"
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+            echo "Telegram secrets not configured; skipping notification."
+            exit 0
+          fi
+
+          TG_API_BASE="${TG_API_BASE:-https://api.telegram.org}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          THREAD_ARGS=()
+          [ -n "$TG_THREAD_ID" ] && THREAD_ARGS=(--form-string "message_thread_id=${TG_THREAD_ID}")
+
+          tg_post() {
+            local method="$1"; shift
+            local resp http_code body
+            resp=$(curl -sS -w "\n%{http_code}" -X POST "${TG_API_BASE}/bot${TG_TOKEN}/${method}" "$@")
+            http_code="${resp##*$'\n'}"
+            body="${resp%$'\n'*}"
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "Telegram ${method} failed (HTTP ${http_code}): ${body}" >&2
+              return 1
+            fi
+          }
+
+          send_msg() {
+            tg_post sendMessage \
+              --form-string "chat_id=${TG_CHAT_ID}" \
+              "${THREAD_ARGS[@]}" \
+              --form-string "text=$1" \
+              --form-string "parse_mode=HTML" \
+              --form-string "disable_web_page_preview=true"
+          }
+
+          if [ "$JOB_STATUS" = "success" ] && [ -n "${ZIP:-}" ] && [ -f "$ZIP" ]; then
+            CAPTION=$(printf '<b>EscapeV 6.1 Build Success</b>\n\n<b>Kernel:</b> <code>%s</code>\n<b>File:</b> <code>%s</code> (<code>%s</code>)\n<b>SHA-256:</b> <code>%s</code>\n<b>Modules:</b> <code>%s</code> (<code>%s</code>)\n<b>Mod SHA-256:</b> <code>%s</code>\n<b>Branch:</b> <code>%s</code> (<code>%s</code>)\n<a href="%s">GitHub Actions Run</a>' \
+              "${KERNEL_RELEASE:-6.1}" "$ZIP" "${ZIP_SIZE:-unknown}" "${ZIP_SHA256:-unknown}" "${MOD_TAR:-none}" "${MOD_SIZE:-unknown}" "${MOD_SHA256:-unknown}" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$RUN_URL")
+            ZIP_BYTES=$(stat -c%s "$ZIP")
+            if [ "$ZIP_BYTES" -le 50000000 ]; then
+              tg_post sendDocument \
+                --form-string "chat_id=${TG_CHAT_ID}" \
+                "${THREAD_ARGS[@]}" \
+                -F "document=@${ZIP}" \
+                --form-string "caption=${CAPTION}" \
+                --form-string "parse_mode=HTML"
+            else
+              send_msg "${CAPTION}"
+            fi
+          else
+            MSG=$(printf '<b>EscapeV 6.1 Build Failed</b>\n\n<b>Status:</b> <code>%s</code>\n<b>Branch:</b> <code>%s</code>\n<b>Commit:</b> <code>%s</code>\n<a href="%s">Check Build Log</a>' \
+              "$JOB_STATUS" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$RUN_URL")
+            send_msg "$MSG"
+          fi
+
+  release:
+    needs: build
+    if: ${{ inputs.release == true || startsWith(github.ref, 'refs/tags/v6.1') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download kernel zip
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.zip_name }}
+          path: dist
+          skip-decompress: true
+
+      - name: Download modules archive
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.modules_archive }}
+          path: dist
+          skip-decompress: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ needs.build.outputs.zip_name }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          ZIP_SIZE: ${{ needs.build.outputs.zip_size }}
+          MOD_TAR: ${{ needs.build.outputs.modules_archive }}
+          MOD_SHA256: ${{ needs.build.outputs.modules_sha256 }}
+          MOD_SIZE: ${{ needs.build.outputs.modules_size }}
+          KERNEL_RELEASE: ${{ needs.build.outputs.kernel_release }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-branch}" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="build-${GITHUB_REF_NAME}-$(date +%Y%m%d-%H%M%S)"
+          fi
+          NOTES=$(printf 'EscapeV 6.1 Phase 1 Baseline build (%s) for `%s` (`%s`)\n\n- **Kernel zip**: `%s` (%s)\n  - SHA-256: `%s`\n- **Modules archive**: `%s` (%s)\n  - SHA-256: `%s`' \
+            "$KERNEL_RELEASE" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$ZIP" "$ZIP_SIZE" "$ZIP_SHA256" "$MOD_TAR" "$MOD_SIZE" "$MOD_SHA256")
+          gh release create "$TAG" "dist/$ZIP" "dist/$MOD_TAR" \
+            --title "$TAG" \
+            --notes "$NOTES" \
+            --target "$GITHUB_SHA" \
+            || gh release upload "$TAG" "dist/$ZIP" "dist/$MOD_TAR" --clobber
