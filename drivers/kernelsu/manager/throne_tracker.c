@@ -8,23 +8,28 @@ static char cached_manager_apk_path[DATA_PATH_LEN];
 
 static bool ksu_extra_manager_pkg(const char *pkg)
 {
-    return !strncmp(pkg, "com.kowx712.supermanager", sizeof("com.kowx712.supermanager")) ||
+    return !strncmp(pkg, "com.midori.supermanager", sizeof("com.midori.supermanager")) ||
+           !strncmp(pkg, "com.kowx712.supermanager", sizeof("com.kowx712.supermanager")) ||
            !strncmp(pkg, "com.resukisu.resukisu", sizeof("com.resukisu.resukisu"));
 }
 
-static void crown_manager(const char *apk, struct list_head *uid_data)
+static bool crown_manager(const char *apk_dir, struct list_head *uid_data)
 {
-    struct list_head *list = (struct list_head *)uid_data;
+    char package[KSU_MAX_PACKAGE_NAME];
     struct uid_data *np;
 
-    list_for_each_entry (np, list, list) {
-        if (ksu_extra_manager_pkg(np->package) ||
-            strncmp(np->package, KSU_PACKAGE_NAME, KSU_MAX_PACKAGE_NAME) == 0) {
-            pr_info("Crowning manager: uid=%d\n", np->uid);
-            ksu_set_manager_appid(np->uid);
-            break;
-        }
+    if (get_pkg_from_apk_dir_path(package, apk_dir) < 0)
+        return false;
+
+    list_for_each_entry (np, uid_data, list) {
+        if (strcmp(np->package, package) != 0)
+            continue;
+        pr_info("Crowning manager: uid=%d\n", np->uid);
+        ksu_set_manager_appid(np->uid);
+        return true;
     }
+
+    return false;
 }
 
 struct data_path {
@@ -115,7 +120,6 @@ static FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name, i
     if (d_type == DT_REG && !strncmp(name, "base.apk", 8)) {
         if (maybe_manager_apk_dir(my_ctx->parent_dir)) {
             snprintf(candidate_path, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen, name);
-            strcpy(cached_manager_apk_path, candidate_path);
         }
         // As soon as we met the base.apk, we can stop
         return FILLDIR_ACTOR_STOP;
@@ -180,23 +184,22 @@ static void search_manager(const char *path, int depth, struct list_head *uid_da
                 goto skip_iterate;
             }
 
+            candidate_path[0] = '\0';
             iterate_dir(file, &ctx.ctx);
             filp_close(file, NULL);
 
             if (!strstarts(candidate_path, "/data/ap"))
                 goto skip_iterate;
 
-			// As soon as we get the manager apk path, we can stop
-            stop = 1;
-
             bool is_manager = is_manager_apk(candidate_path);
             pr_info("Found manager base.apk at path: %s, is_manager: %d\n", candidate_path, is_manager);
 
-            // Only crown if signature verification pass
-            if (unlikely(!is_manager))
+            /* Bind the manager UID to the directory of the verified APK. */
+            if (!is_manager || !crown_manager(pos->dirpath, uid_data))
                 goto skip_iterate;
 
-            crown_manager(candidate_path, uid_data);
+            strscpy(cached_manager_apk_path, candidate_path, sizeof(cached_manager_apk_path));
+            stop = 1;
 
         skip_iterate:
             list_del(&pos->list);
