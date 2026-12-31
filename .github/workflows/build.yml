@@ -7,6 +7,10 @@ on:
         description: "Create GitHub Release with flashable zip"
         type: boolean
         default: false
+      skip_telegram:
+        description: "Skip Telegram notification and ZIP delivery"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -102,6 +106,43 @@ jobs:
             KCFLAGS="-Wno-error" Image dtbs
           ls -l out/arch/arm64/boot/Image out/arch/arm64/boot/dts/vendor/xiaomi/veux.dtb
 
+      - name: Patch Image for KPM (KernelPatch ABI v2)
+        run: |
+          set -e
+          if ! grep -q '^CONFIG_KPM=y$' out/.config; then
+            echo "CONFIG_KPM not enabled; skipping KernelPatch."
+            exit 0
+          fi
+          for sym in vfs_llseek filp_open kernel_read filp_close vmalloc kvfree \
+                     kallsyms_lookup_name kallsyms_on_each_symbol __arm64_sys_truncate \
+                     synchronize_rcu prepare_creds commit_creds; do
+            if ! grep -Eq " [tT] ${sym}$" out/System.map; then
+              echo "ERROR: required KPM symbol '${sym}' missing from out/System.map!" >&2
+              exit 1
+            fi
+          done
+          echo "All required KPM kernel symbols verified in out/System.map."
+          mkdir -p /tmp/kpm-patch
+          KPM_REF="4ee085a39e"
+          curl -fL --retry 3 -o /tmp/kpm-patch/kptools-linux \
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_REF}/kpm/kptools-linux"
+          curl -fL --retry 3 -o /tmp/kpm-patch/kpimg \
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_REF}/kpm/kpimg"
+          printf '%s\n' \
+            "a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d  /tmp/kpm-patch/kptools-linux" \
+            "14fc6564fa092afe4a2293268cd061da64a20f61dc91396a404daf13d053f5ca  /tmp/kpm-patch/kpimg" \
+            | sha256sum -c -
+          chmod +x /tmp/kpm-patch/kptools-linux
+          /tmp/kpm-patch/kptools-linux -p -s 123 \
+            -i out/arch/arm64/boot/Image \
+            -k /tmp/kpm-patch/kpimg \
+            -o out/arch/arm64/boot/oImage
+          test -s out/arch/arm64/boot/oImage
+          /tmp/kpm-patch/kptools-linux -l -i out/arch/arm64/boot/oImage
+          mv out/arch/arm64/boot/oImage out/arch/arm64/boot/Image
+          rm -rf /tmp/kpm-patch
+          ls -lh out/arch/arm64/boot/Image
+
       - name: Package AnyKernel3
         run: |
           set -e
@@ -132,18 +173,30 @@ jobs:
 
           ZIP="${TAG}-$(date +%Y%m%d).zip"
           (cd "$WORK" && zip -9 -r -q "../$ZIP" . -x '.*')
+          ZIP_SHA256="$(sha256sum "$ZIP" | awk '{print $1}')"
+          ZIP_SIZE="$(ls -lh "$ZIP" | awk '{print $5}')"
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
-          echo "ARTIFACT_NAME=${ZIP%.zip}" >> "$GITHUB_ENV"
-          sha256sum "$ZIP" | tee "$ZIP.sha256"
+          echo "ZIP_SHA256=$ZIP_SHA256" >> "$GITHUB_ENV"
+          echo "ZIP_SIZE=$ZIP_SIZE" >> "$GITHUB_ENV"
+          echo "${ZIP_SHA256}  ${ZIP}"
           ls -lh "$ZIP"
+          {
+            echo "### ${ZIP}"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| File | \`${ZIP}\` |"
+            echo "| Size | \`${ZIP_SIZE}\` |"
+            echo "| Branch | \`${BRANCH}\` |"
+            echo "| Commit | \`${GITHUB_SHA:0:9}\` |"
+            echo "| SHA-256 | \`${ZIP_SHA256}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: |
-            ${{ env.ZIP }}
-            ${{ env.ZIP }}.sha256
+          path: ${{ env.ZIP }}
+          archive: false
 
       - name: Create GitHub Release
         if: ${{ inputs.release == true || startsWith(github.ref, 'refs/tags/v') }}
@@ -156,8 +209,72 @@ jobs:
           else
             TAG="build-${GITHUB_REF_NAME}-$(date +%Y%m%d-%H%M%S)"
           fi
-          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
+          NOTES=$(printf 'EscapeV kernel build for `%s` (`%s`)\n\n- **File**: `%s` (%s)\n- **SHA-256**: `%s`' \
+            "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$ZIP" "$ZIP_SIZE" "$ZIP_SHA256")
+          gh release create "$TAG" "$ZIP" \
             --title "$TAG" \
-            --notes "EscapeV kernel build for $GITHUB_REF_NAME" \
+            --notes "$NOTES" \
             --target "$GITHUB_SHA" \
-            || gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
+            || gh release upload "$TAG" "$ZIP" --clobber
+      - name: Send build to Telegram
+        if: ${{ always() && !inputs.skip_telegram }}
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -e
+          TG_TOKEN="${TG_TOKEN//[$'\t\r\n ']}"
+          TG_CHAT_ID="${TG_CHAT_ID//[$'\t\r\n ']}"
+          TG_THREAD_ID="${TG_THREAD_ID//[$'\t\r\n ']}"
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+            echo "Telegram secrets not configured; skipping notification."
+            exit 0
+          fi
+
+          TG_API_BASE="${TG_API_BASE:-https://api.telegram.org}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          THREAD_ARGS=()
+          [ -n "$TG_THREAD_ID" ] && THREAD_ARGS=(--form-string "message_thread_id=${TG_THREAD_ID}")
+
+          tg_post() {
+            local method="$1"; shift
+            local resp http_code body
+            resp=$(curl -sS -w "\n%{http_code}" -X POST "${TG_API_BASE}/bot${TG_TOKEN}/${method}" "$@")
+            http_code="${resp##*$'\n'}"
+            body="${resp%$'\n'*}"
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "Telegram ${method} failed (HTTP ${http_code}): ${body}" >&2
+              return 1
+            fi
+          }
+
+          send_msg() {
+            tg_post sendMessage \
+              --form-string "chat_id=${TG_CHAT_ID}" \
+              "${THREAD_ARGS[@]}" \
+              --form-string "text=$1" \
+              --form-string "parse_mode=HTML" \
+              --form-string "disable_web_page_preview=true"
+          }
+
+          if [ "$JOB_STATUS" = "success" ] && [ -n "${ZIP:-}" ] && [ -f "$ZIP" ]; then
+            CAPTION=$(printf '<b>EscapeV Kernel Build Success</b>\n\n<b>File:</b> <code>%s</code>\n<b>Size:</b> <code>%s</code>\n<b>Branch:</b> <code>%s</code>\n<b>Commit:</b> <code>%s</code>\n<b>SHA-256:</b> <code>%s</code>\n<a href="%s">GitHub Actions Run</a>' \
+              "$ZIP" "${ZIP_SIZE:-unknown}" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "${ZIP_SHA256:-unknown}" "$RUN_URL")
+            ZIP_BYTES=$(stat -c%s "$ZIP")
+            if [ "$ZIP_BYTES" -le 50000000 ]; then
+              tg_post sendDocument \
+                --form-string "chat_id=${TG_CHAT_ID}" \
+                "${THREAD_ARGS[@]}" \
+                -F "document=@${ZIP}" \
+                --form-string "caption=${CAPTION}" \
+                --form-string "parse_mode=HTML"
+            else
+              send_msg "${CAPTION}"
+            fi
+          else
+            MSG=$(printf '<b>EscapeV Kernel Build Failed</b>\n\n<b>Status:</b> <code>%s</code>\n<b>Branch:</b> <code>%s</code>\n<b>Commit:</b> <code>%s</code>\n<a href="%s">Check Build Log</a>' \
+              "$JOB_STATUS" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:9}" "$RUN_URL")
+            send_msg "$MSG"
+          fi
