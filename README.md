@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=720&lines=BORE+5.1.0+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ+Balancer;KernelSU+%7C+Multi-Manager+Support+%7C+NoMount+v2.4.1;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning;Clang+22.1.7+ThinLTO+%2B+ARMv8.2-A+LSE+%2B+LZ4+1.12.0+NEON" alt="EscapeV Highlights" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=17&duration=2800&pause=900&color=A78BFA&center=true&vCenter=true&width=720&lines=BORE+5.1.0+%2B+Cambyses+%2B+CASS+%7C+SBalance+IRQ+Balancer;SukiSU-Nova+%7C+Multi-Manager+Support+%7C+NoMount+v2.4.1;Dual-Mode+13A+PPS+Charging+%2B+Touch+RT+Latency+Tuning;Clang+22.1.7+ThinLTO+%2B+ARMv8.2-A+LSE+%2B+LZ4+1.12.0+NEON" alt="EscapeV Highlights" />
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
                           Device    : POCO X4 Pro / Redmi Note 11 Pro 5G
  [ sm6375 // blair ]      Codename  : veux / peux (Snapdragon 695)
                           Branches  : 17
- ■  ■  ■  ■  ■  ■         Root      : KernelSU backslashxx (multi-manager)
+ ■  ■  ■  ■  ■  ■         Root      : SukiSU-Nova multi-manager (SUSFS and KPM off)
                           Toolchain : Clang 22.1.7 (LLVM=1 ThinLTO LSE)
 ```
 
@@ -45,7 +45,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/KernelSU-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="KernelSU" />
+  <img src="https://img.shields.io/badge/SukiSU--Nova-0d1117?style=for-the-badge&logo=android&logoColor=3DDC84" alt="SukiSU-Nova" />
   <img src="https://img.shields.io/badge/Multi--Manager-0d1117?style=for-the-badge&logo=android&logoColor=a78bfa" alt="Multi-Manager" />
   <img src="https://img.shields.io/badge/NoMount_v2.4.1-0d1117?style=for-the-badge&logo=linux&logoColor=34D399" alt="NoMount 2.4.1" />
   <img src="https://img.shields.io/badge/PPS_13A_Dual--Mode-0d1117?style=for-the-badge&logo=xiaomi&logoColor=FF6900" alt="PPS 13A Dual-Mode" />
@@ -66,7 +66,7 @@
 
 Linux 5.4.302 for **POCO X4 Pro 5G / Redmi Note 11 Pro 5G** (`veux` / `peux`, Snapdragon 695 / SM6375). This README describes branch `17`.
 
-Current: KernelSU backslashxx. The ADB root option defaults to enabled when KernelSU is enabled, even though V does not list it in its defconfig. This does not mean every ADB session runs as root.
+Current: SukiSU-Nova with manual hooks and the same signed manager entries as VS: SukiSU/Nova, MidoriSU, BakaSU, KernelSU and KowSU. V has no SUSFS integration or KPM. The device defconfig includes ADB root support; this does not make every ADB session root.
 
 | Spec | [V](https://github.com/RvlDX/EscapeV-Kernel/tree/17) (`17`) **(current)** | [VS](https://github.com/RvlDX/EscapeV-Kernel/tree/17-susfs) (`17-susfs`) | [ES](https://github.com/RvlDX/EscapeV-Kernel/tree/17-experimental) (`17-experimental`) | [ESS](https://github.com/RvlDX/EscapeV-Kernel/tree/17-experimental-susfs) (`17-experimental-susfs`) |
 | --- | --- | --- | --- | --- |
@@ -75,9 +75,9 @@ Current: KernelSU backslashxx. The ADB root option defaults to enabled when Kern
 | Reclaim / VMA | Classic LRU + kshrinkd / red-black tree | Classic LRU + kshrinkd / red-black tree | MGLRU / Maple Tree + SPF | MGLRU / Maple Tree + SPF |
 | Lazy RCU / nocb cmdline | No / no | No / no | Yes / rcu_nocbs=0-7 | Yes / rcu_nocbs=0-7 |
 | MEMCG, swap accounting, tmpfs xattrs in defconfig | Not selected explicitly | Not selected explicitly | Selected | Selected |
-| Root stack | KernelSU backslashxx | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova |
-| Root integration | Syscall-table configuration | SUSFS inline hooks | Manual hooks | SUSFS inline hooks |
-| Manager signers in source | KernelSU, KowSU, MidoriSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
+| Root stack | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova |
+| Root integration | Manual hooks | SUSFS inline hooks | Manual hooks | SUSFS inline hooks |
+| Manager signers in source | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
 | SUSFS / OPEN_REDIRECT | Absent / N/A | v2.4.0 / off | Absent / N/A | v2.4.0 / on |
 | KPM | Off | Off | On | On |
 | FUSE ABI | 7.46 | 7.46 | 7.46 | 7.46 |
