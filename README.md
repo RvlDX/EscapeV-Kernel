@@ -54,7 +54,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/FUSE_ABI_7.32-0d1117?style=for-the-badge&amp;logo=linux&amp;logoColor=38BDF8" alt="FUSE ABI 7.32" />
+  <img src="https://img.shields.io/badge/FUSE_ABI_7.46-0d1117?style=for-the-badge&amp;logo=linux&amp;logoColor=38BDF8" alt="FUSE ABI 7.46" />
   <img src="https://img.shields.io/badge/GPU_844.8_MHz-0d1117?style=for-the-badge&amp;logo=qualcomm&amp;logoColor=4F8BFF" alt="GPU 844.8 MHz" />
   <img src="https://img.shields.io/badge/CEILING_40_ms_%2F_125-0d1117?style=for-the-badge&amp;logo=qualcomm&amp;logoColor=a78bfa" alt="CEILING 40 ms / 125" />
 </p>
@@ -67,7 +67,7 @@
 
 Linux 5.4.302 for **POCO X4 Pro 5G / Redmi Note 11 Pro 5G** (`veux` / `peux`, Snapdragon 695 / SM6375). This README describes branch `17-susfs`.
 
-Current: SukiSU-Nova with SUSFS v2.4.0, without KPM. This is the VS baseline manager set, not the expanded experimental manager set.
+Current: SukiSU-Nova with SUSFS v2.4.0, without KPM. The signed manager entries are SukiSU/Nova, MidoriSU, BakaSU, KernelSU and KowSU.
 
 | Spec | [V](https://github.com/RvlDX/EscapeV-Kernel/tree/17) (`17`) | [VS](https://github.com/RvlDX/EscapeV-Kernel/tree/17-susfs) (`17-susfs`) **(current)** | [ES](https://github.com/RvlDX/EscapeV-Kernel/tree/17-experimental) (`17-experimental`) | [ESS](https://github.com/RvlDX/EscapeV-Kernel/tree/17-experimental-susfs) (`17-experimental-susfs`) |
 | --- | --- | --- | --- | --- |
@@ -78,10 +78,10 @@ Current: SukiSU-Nova with SUSFS v2.4.0, without KPM. This is the VS baseline man
 | MEMCG, swap accounting, tmpfs xattrs in defconfig | Not selected explicitly | Not selected explicitly | Selected | Selected |
 | Root stack | KernelSU backslashxx | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova |
 | Root integration | Syscall-table configuration | SUSFS inline hooks | Manual hooks | SUSFS inline hooks |
-| Manager signers in source | KernelSU, KowSU, MidoriSU | SukiSU/Nova, BakaSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
+| Manager signers in source | KernelSU, KowSU, MidoriSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
 | SUSFS / OPEN_REDIRECT | Absent / N/A | v2.4.0 / off | Absent / N/A | v2.4.0 / on |
 | KPM | Off | Off | On | On |
-| FUSE ABI | 7.32 | 7.32 | 7.46 | 7.46 |
+| FUSE ABI | 7.46 | 7.46 | 7.46 | 7.46 |
 | LZ4 / NoMount | 1.12.0 / 2.4.1 | 1.12.0 / 2.4.1 | 1.12.0 / 2.4.1 | 1.12.0 / 2.4.1 |
 | Zstd | Baseline implementation | Baseline implementation | 1.6.0 | 1.6.0 |
 | ZRAM | Crypto API, default LZ4 | Crypto API, default LZ4 | Separate backends, default LZ4; multi-comp/writeback | Separate backends, default LZ4; multi-comp/writeback |
@@ -132,7 +132,7 @@ Both SUSFS builds report v2.4.0, but their source is not identical. Listed manag
         <li><strong><a href="https://github.com/lz4/lz4">LZ4 <code>1.12.0</code></a> + NEON/SIMD</strong>: ARM64 fast decode with an overlap guard and a matching EROFS in-place decompression margin.</li>
         <li><strong><a href="https://github.com/ARM-software/optimized-routines">ARM64 Routines</a></strong>: Backported <code>memcpy</code>, <code>memcmp</code>, <code>memchr</code>, <code>strcmp</code>, <code>strlen</code>, <code>strncmp</code>, <code>csum.c</code>, and 4x <code>DC ZVA</code> <code>clear_page.S</code>.</li>
         <li><strong>ARM64 <code>strncmp</code></strong>: Includes the fix for reads across a page boundary.</li>
-        <li><strong>Filesystem path</strong>: FUSE ABI <code>7.32</code> with FUSE BPF selected and NoMount <code>2.4.1</code>. F2FS and EROFS otherwise retain the stable base.</li>
+        <li><strong>Filesystem path</strong>: FUSE ABI <code>7.46</code>, including legacy Android passthrough compatibility, with FUSE BPF selected and NoMount <code>2.4.1</code>. F2FS and EROFS otherwise retain the stable base.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
