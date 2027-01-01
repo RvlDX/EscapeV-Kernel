@@ -296,6 +296,7 @@ void adreno_drawctxt_invalidate(struct kgsl_device *device,
 	wake_up_all(&drawctxt->timeout);
 }
 
+#define KGSL_CONTEXT_PRIORITY_C2D	0x3
 #define KGSL_CONTEXT_PRIORITY_MED	0x8
 
 /**
@@ -372,9 +373,17 @@ adreno_drawctxt_create(struct kgsl_device_private *dev_priv,
 
 	/* If the priority is not set by user, set it for them */
 	if ((drawctxt->base.flags & KGSL_CONTEXT_PRIORITY_MASK) ==
-			KGSL_CONTEXT_PRIORITY_UNDEF)
-		drawctxt->base.flags |= (KGSL_CONTEXT_PRIORITY_MED <<
-				KGSL_CONTEXT_PRIORITY_SHIFT);
+			KGSL_CONTEXT_PRIORITY_UNDEF) {
+		u32 prio = KGSL_CONTEXT_PRIORITY_MED;
+
+		/* Share ringbuffer 0 with compositor work instead of starving C2D. */
+		if (drawctxt->type == KGSL_CONTEXT_TYPE_C2D &&
+				adreno_is_a619(adreno_dev) &&
+				adreno_is_preemption_enabled(adreno_dev))
+			prio = KGSL_CONTEXT_PRIORITY_C2D;
+
+		drawctxt->base.flags |= prio << KGSL_CONTEXT_PRIORITY_SHIFT;
+	}
 
 	/* Store the context priority */
 	drawctxt->base.priority =
