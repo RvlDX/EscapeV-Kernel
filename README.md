@@ -76,9 +76,9 @@ Current: SukiSU-Nova with SUSFS v2.4.0, without KPM. The signed manager entries 
 | Reclaim / VMA | Classic LRU + kshrinkd / red-black tree | Classic LRU + kshrinkd / red-black tree | MGLRU / Maple Tree + SPF | MGLRU / Maple Tree + SPF |
 | Lazy RCU / nocb cmdline | No / no | No / no | Yes / rcu_nocbs=0-7 | Yes / rcu_nocbs=0-7 |
 | MEMCG, swap accounting, tmpfs xattrs in defconfig | Not selected explicitly | Not selected explicitly | Selected | Selected |
-| Root stack | KernelSU backslashxx | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova |
-| Root integration | Syscall-table configuration | SUSFS inline hooks | Manual hooks | SUSFS inline hooks |
-| Manager signers in source | KernelSU, KowSU, MidoriSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
+| Root stack | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova | SukiSU-Nova |
+| Root integration | Manual hooks | SUSFS inline hooks | Manual hooks | SUSFS inline hooks |
+| Manager signers in source | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU | SukiSU/Nova, MidoriSU, BakaSU, KernelSU, KowSU |
 | SUSFS / OPEN_REDIRECT | Absent / N/A | v2.4.0 / off | Absent / N/A | v2.4.0 / on |
 | KPM | Off | Off | On | On |
 | FUSE ABI | 7.46 | 7.46 | 7.46 | 7.46 |
